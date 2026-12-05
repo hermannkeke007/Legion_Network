@@ -273,3 +273,58 @@ def test_os_fingerprinting_classifier():
 
     proxmox = classify_os("192.168.1.50", ttl=64, open_ports=[22, 8006], http_title="Proxmox Virtual Environment")
     assert "Proxmox" in proxmox["os_type"]
+
+
+def test_ssh_clients_and_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _setup_db(tmp_path, monkeypatch)
+    from app.main import app
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.get("/api/ssh/clients")
+            assert r.status_code == 200
+            body = r.json()
+            assert "putty_available" in body and "openssh_available" in body
+
+            bad = await client.post(
+                "/api/ssh/launch-external",
+                json={"host": "192.168.1.1; whoami", "port": 22, "username": "admin", "client": "putty"},
+            )
+            assert bad.status_code == 400
+
+            # Test encrypted SSH vault (password must NEVER be returned in plaintext)
+            cred = await client.post(
+                "/api/ssh/credentials",
+                json={
+                    "name": "Cisco Lab",
+                    "username": "cisco",
+                    "password": "SuperSecretPassword123!",
+                    "enable_password": "EnableSecret!",
+                    "port": 22,
+                    "device_mode": "cisco",
+                },
+            )
+            assert cred.status_code == 201
+            cred_data = cred.json()
+            assert cred_data["has_password"] == 1
+            assert cred_data["has_enable_password"] == 1
+            assert "SuperSecretPassword123!" not in str(cred_data)
+
+            listed = (await client.get("/api/ssh/credentials")).json()
+            assert len(listed) == 1
+            assert "SuperSecretPassword123!" not in str(listed)
+
+            # Verify vault decryption works internally
+            from app.routers.ssh import _resolve_credential
+            u, p, en, port = _resolve_credential(cred_data["id"], "", "", "", 22)
+            assert u == "cisco" and p == "SuperSecretPassword123!" and en == "EnableSecret!" and port == 22
+
+            # Playbooks endpoint
+            pbs = (await client.get("/api/automation/playbooks")).json()
+            assert any(pb["id"] == "cisco_backup_config" for pb in pbs)
+
+            # Delete credential
+            assert (await client.delete(f"/api/ssh/credentials/{cred_data['id']}")).status_code == 200
+
+    asyncio.run(_run())

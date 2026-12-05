@@ -189,6 +189,31 @@ CREATE TABLE IF NOT EXISTS notification_logs (
     sent_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (channel_id) REFERENCES notification_channels(id) ON DELETE SET NULL
 );
+
+CREATE TABLE IF NOT EXISTS ssh_credentials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    username TEXT NOT NULL,
+    password_enc TEXT NOT NULL DEFAULT '',
+    enable_password_enc TEXT NOT NULL DEFAULT '',
+    port INTEGER NOT NULL DEFAULT 22,
+    device_mode TEXT NOT NULL DEFAULT 'cisco', -- cisco | linux
+    description TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS automation_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL DEFAULT 'Exécution groupée SSH',
+    device_mode TEXT NOT NULL DEFAULT 'cisco',
+    commands TEXT NOT NULL,
+    total_targets INTEGER NOT NULL DEFAULT 0,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    duration_ms REAL NOT NULL DEFAULT 0,
+    results_json TEXT NOT NULL DEFAULT '[]',
+    executed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 

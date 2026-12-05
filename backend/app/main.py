@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .database import init_db
 from .poller import poller
-from .routers import discovery, hosts, incidents, notifications, overview, services, sla
+from .routers import discovery, hosts, incidents, notifications, overview, services, sla, ssh
 from .seed import seed_if_empty
 
 
@@ -77,6 +77,7 @@ app.include_router(incidents.router)
 app.include_router(sla.router)
 app.include_router(notifications.router)
 app.include_router(discovery.router)
+app.include_router(ssh.router)
 
 
 @app.websocket("/ws")

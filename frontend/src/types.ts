@@ -337,3 +337,47 @@ export interface SnmpInterfaceItem {
   oper_oid: string;
   in_octets_oid: string;
 }
+
+export interface SshCredential {
+  id: number;
+  name: string;
+  username: string;
+  port: number;
+  device_mode: 'cisco' | 'linux';
+  description: string;
+  has_password: number;
+  has_enable_password: number;
+  created_at: string;
+}
+
+export interface AutomationPlaybook {
+  id: string;
+  name: string;
+  device_mode: 'cisco' | 'linux';
+  use_enable: boolean;
+  description: string;
+  commands: string;
+}
+
+export interface AutomationTargetResult {
+  name: string;
+  address: string;
+  port?: number;
+  success: boolean;
+  duration_ms: number;
+  output: string;
+  error: string;
+}
+
+export interface AutomationRun {
+  id: number;
+  title: string;
+  device_mode: 'cisco' | 'linux';
+  commands: string;
+  total_targets: number;
+  success_count: number;
+  failed_count: number;
+  duration_ms: number;
+  results: AutomationTargetResult[];
+  executed_at: string;
+}

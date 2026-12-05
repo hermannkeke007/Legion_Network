@@ -9,12 +9,15 @@ import {
   Network,
   Power,
   Server,
+  Terminal,
+  Workflow,
 } from 'lucide-react';
 import { api } from './api';
 import type { Host, OverviewData, Service } from './types';
 import { HostModal, ServiceModal } from './components/Modals';
 import { ServiceDrawer } from './components/ServiceDrawer';
 import { TopBar } from './components/TopBar';
+import { AutomationPage } from './pages/AutomationPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DiscoveryPage } from './pages/DiscoveryPage';
 import { HostsPage } from './pages/HostsPage';
@@ -23,8 +26,9 @@ import { NotificationsPage } from './pages/NotificationsPage';
 import { ResourcesPage } from './pages/ResourcesPage';
 import { SlaPage } from './pages/SlaPage';
 import { SnmpPage } from './pages/SnmpPage';
+import { SshPage } from './pages/SshPage';
 
-type TabId = 'dashboard' | 'resources' | 'hosts' | 'discovery' | 'snmp' | 'incidents' | 'sla' | 'notifications';
+type TabId = 'dashboard' | 'resources' | 'hosts' | 'discovery' | 'snmp' | 'ssh' | 'automation' | 'incidents' | 'sla' | 'notifications';
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('dashboard');
@@ -38,6 +42,7 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
 
   const [selectedServiceId, setSelectedServiceId] = useState<number | null>(null);
+  const [sshTargetAddress, setSshTargetAddress] = useState<string>('');
   const [showHostModal, setShowHostModal] = useState(false);
   const [showServiceModal, setShowServiceModal] = useState<{ open: boolean; hostId?: number }>({
     open: false,
@@ -78,8 +83,9 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
         const activeTag = document.activeElement?.tagName;
+        const inTerminal = Boolean(document.activeElement?.closest('.xterm'));
         const hasSelection = Boolean(window.getSelection()?.toString());
-        if (!hasSelection && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+        if (!hasSelection && !inTerminal && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
           const bridge = (window as unknown as { pywebview?: { api?: { quit?: () => void } } }).pywebview;
           if (bridge?.api?.quit) {
             e.preventDefault();
@@ -161,6 +167,8 @@ export default function App() {
     { id: 'hosts', label: 'Hôtes & Inventaire', icon: <Server className="h-4 w-4" /> },
     { id: 'discovery', label: 'Découverte Réseau', icon: <Compass className="h-4 w-4" /> },
     { id: 'snmp', label: 'Explorateur SNMP', icon: <Network className="h-4 w-4" /> },
+    { id: 'ssh', label: 'Console SSH', icon: <Terminal className="h-4 w-4" /> },
+    { id: 'automation', label: 'Automatisation', icon: <Workflow className="h-4 w-4" /> },
     {
       id: 'incidents',
       label: 'Incidents & Downtime',
@@ -294,6 +302,10 @@ export default function App() {
               globalSearch={globalSearch}
               onOpenAddHost={() => setShowHostModal(true)}
               onOpenAddServiceForHost={(hostId) => setShowServiceModal({ open: true, hostId })}
+              onOpenSsh={(addr) => {
+                setSshTargetAddress(addr);
+                setTab('ssh');
+              }}
               onRefresh={refreshAll}
             />
           )}
@@ -305,6 +317,12 @@ export default function App() {
           {tab === 'snmp' && (
             <SnmpPage services={services} onSelectService={setSelectedServiceId} />
           )}
+
+          {tab === 'ssh' && (
+            <SshPage hosts={hosts} initialHostAddress={sshTargetAddress} />
+          )}
+
+          {tab === 'automation' && <AutomationPage hosts={hosts} />}
 
           {tab === 'incidents' && (
             <IncidentsPage

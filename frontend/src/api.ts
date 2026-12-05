@@ -1,4 +1,7 @@
 import type {
+  AutomationPlaybook,
+  AutomationRun,
+  AutomationTargetResult,
   CommentItem,
   DiscoveredDevice,
   DowntimeItem,
@@ -15,6 +18,7 @@ import type {
   SlaReport,
   SnmpInterfaceItem,
   SnmpPreset,
+  SshCredential,
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -213,4 +217,47 @@ export const api = {
       '/api/discovery/snmp-interfaces/import',
       { method: 'POST', body: JSON.stringify({ host_id, interfaces }) }
     ),
+
+  // SSH Console, Vault & Multi-Router Automation
+  getSshClients: () =>
+    request<{ putty_available: boolean; openssh_available: boolean }>('/api/ssh/clients'),
+  launchExternalSsh: (data: {
+    host: string;
+    port: number;
+    username: string;
+    client: 'putty' | 'openssh';
+  }) =>
+    request<{ launched: boolean; client: string; target: string; port: number }>(
+      '/api/ssh/launch-external',
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+  listSshCredentials: () => request<SshCredential[]>('/api/ssh/credentials'),
+  createSshCredential: (data: {
+    name: string;
+    username: string;
+    password: string;
+    enable_password: string;
+    port: number;
+    device_mode: 'cisco' | 'linux';
+    description: string;
+  }) =>
+    request<SshCredential>('/api/ssh/credentials', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  deleteSshCredential: (id: number) =>
+    request(`/api/ssh/credentials/${id}`, { method: 'DELETE' }),
+  listPlaybooks: () => request<AutomationPlaybook[]>('/api/automation/playbooks'),
+  executeAutomation: (data: Record<string, unknown>) =>
+    request<{
+      run_id: number;
+      title: string;
+      device_mode: string;
+      total_targets: number;
+      success_count: number;
+      failed_count: number;
+      duration_ms: number;
+      results: AutomationTargetResult[];
+    }>('/api/automation/execute', { method: 'POST', body: JSON.stringify(data) }),
+  listAutomationHistory: () => request<AutomationRun[]>('/api/automation/history'),
 };

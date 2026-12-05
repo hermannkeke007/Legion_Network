@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Play, Plus, Server, Trash2, Wrench } from 'lucide-react';
+import { Play, Plus, Server, Terminal, Trash2, Wrench } from 'lucide-react';
 import { api } from '../api';
 import type { Host } from '../types';
 import { DowntimeModal } from '../components/Modals';
@@ -10,6 +10,7 @@ interface HostsPageProps {
   globalSearch: string;
   onOpenAddHost: () => void;
   onOpenAddServiceForHost: (hostId: number) => void;
+  onOpenSsh: (address: string) => void;
   onRefresh: () => void;
 }
 
@@ -18,6 +19,7 @@ export const HostsPage: React.FC<HostsPageProps> = ({
   globalSearch,
   onOpenAddHost,
   onOpenAddServiceForHost,
+  onOpenSsh,
   onRefresh,
 }) => {
   const [checkingHostId, setCheckingHostId] = useState<number | null>(null);
@@ -120,6 +122,13 @@ export const HostsPage: React.FC<HostsPageProps> = ({
                 Check il y a {formatRelativeTime(h.last_check)}
               </span>
               <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => onOpenSsh(h.address)}
+                  title="Ouvrir une console SSH vers cet équipement"
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-400 hover:bg-emerald-500/20"
+                >
+                  <Terminal className="h-3 w-3" /> SSH
+                </button>
                 <button
                   onClick={() => onOpenAddServiceForHost(h.id)}
                   className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-sky-300 hover:border-sky-500/50"
