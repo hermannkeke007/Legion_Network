@@ -1,0 +1,250 @@
+"""Automated test suite for NetPulse monitoring backend."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import httpx
+import pytest
+
+
+def _setup_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_file = tmp_path / "test_netpulse.db"
+    monkeypatch.setenv("NETPULSE_DB_PATH", str(db_file))
+    monkeypatch.setenv("NETPULSE_DISABLE_POLLER", "1")
+    from app.database import init_db
+    from app.seed import seed_if_empty
+
+    init_db()
+    seed_if_empty()
+
+
+def test_health_and_overview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _setup_db(tmp_path, monkeypatch)
+    from app.main import app
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.get("/api/health")
+            assert r.status_code == 200
+            assert r.json()["status"] == "ok"
+
+            ov = await client.get("/api/overview")
+            assert ov.status_code == 200
+            data = ov.json()
+            assert data["hosts"]["total"] >= 7
+            assert data["services"]["total"] >= 15
+            assert data["services"]["unhandled_critical"] >= 1
+            assert data["services"]["unhandled_warning"] >= 1
+
+    asyncio.run(_run())
+
+
+def test_host_service_crud_and_forced_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _setup_db(tmp_path, monkeypatch)
+    from app.main import app
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            create_host = await client.post(
+                "/api/hosts",
+                json={
+                    "name": "lab-router-01",
+                    "alias": "EVE-NG Core Router",
+                    "address": "10.99.0.1",
+                    "host_group": "Lab",
+                    "os_type": "Cisco IOS",
+                    "is_simulated": True,
+                },
+            )
+            assert create_host.status_code == 201
+            host_id = create_host.json()["id"]
+
+            create_svc = await client.post(
+                "/api/services",
+                json={
+                    "host_id": host_id,
+                    "name": "SNMP-CPU",
+                    "check_type": "snmp",
+                    "config": {"oid": "1.3.6.1.4.1.9.9.109.1.1.1.1.8.1", "label": "CPU 5m"},
+                    "warning_threshold": 70.0,
+                    "critical_threshold": 90.0,
+                    "unit": "%",
+                    "is_simulated": True,
+                    "sim_profile": "healthy",
+                },
+            )
+            assert create_svc.status_code == 201
+            svc_id = create_svc.json()["id"]
+
+            chk = await client.post(f"/api/services/{svc_id}/check")
+            assert chk.status_code == 200
+            assert chk.json()["status"] == "OK"
+
+            sim_crit = await client.post(
+                f"/api/services/{svc_id}/sim-profile", json={"sim_profile": "critical"}
+            )
+            assert sim_crit.status_code == 200
+            assert sim_crit.json()["check"]["status"] == "CRITICAL"
+
+            ack = await client.post(
+                f"/api/services/{svc_id}/acknowledge",
+                json={"author": "netops", "comment": "Investigating CPU spike"},
+            )
+            assert ack.status_code == 200
+            svc_detail = (await client.get(f"/api/services/{svc_id}")).json()
+            assert svc_detail["acknowledged"] == 1
+            assert len(svc_detail["comments"]) >= 1
+
+            dt = await client.post(
+                "/api/downtimes",
+                json={
+                    "host_id": host_id,
+                    "service_id": svc_id,
+                    "author": "netops",
+                    "reason": "IOS upgrade",
+                    "duration_minutes": 30,
+                },
+            )
+            assert dt.status_code == 201
+            svc_detail2 = (await client.get(f"/api/services/{svc_id}")).json()
+            assert svc_detail2["in_downtime"] == 1
+
+            sim_ok = await client.post(
+                f"/api/services/{svc_id}/sim-profile", json={"sim_profile": "healthy"}
+            )
+            assert sim_ok.status_code == 200
+            assert sim_ok.json()["check"]["status"] == "OK"
+            assert (await client.get(f"/api/services/{svc_id}")).json()["acknowledged"] == 0
+
+            deleted = await client.delete(f"/api/hosts/{host_id}")
+            assert deleted.status_code == 200
+
+    asyncio.run(_run())
+
+
+def test_snmp_ber_and_adhoc_query(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _setup_db(tmp_path, monkeypatch)
+    from app.checks.snmp_check import _decode_oid, _encode_oid, build_snmp_packet
+    from app.main import app
+
+    enc = _encode_oid("1.3.6.1.2.1.1.3.0")
+    assert enc[0] == 0x06
+    assert _decode_oid(enc[2:]) == "1.3.6.1.2.1.1.3.0"
+
+    pkt = build_snmp_packet("1.3.6.1.2.1.1.1.0", community="public", version="2c", request_id=42)
+    assert pkt[0] == 0x30
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            q = await client.post(
+                "/api/snmp/query",
+                json={
+                    "host": "10.0.1.1",
+                    "oid": "1.3.6.1.2.1.1",
+                    "mode": "walk",
+                    "simulated": True,
+                },
+            )
+            assert q.status_code == 200
+            assert len(q.json()["varbinds"]) >= 2
+
+    asyncio.run(_run())
+
+
+def test_sla_and_notifications(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _setup_db(tmp_path, monkeypatch)
+    from app.main import app
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            sla = await client.get("/api/sla?period_hours=24&sla_target=99.0")
+            assert sla.status_code == 200
+            body = sla.json()
+            assert body["summary"]["total_services"] >= 15
+            assert 0.0 <= body["summary"]["global_availability_pct"] <= 100.0
+
+            csv_resp = await client.get("/api/sla/export.csv?period_hours=24")
+            assert csv_resp.status_code == 200
+            assert "Availability (%)" in csv_resp.text
+
+            ch = await client.post(
+                "/api/notifications/channels",
+                json={
+                    "name": "Test Webhook",
+                    "channel_type": "webhook",
+                    "enabled": True,
+                    "config": {"webhook_url": ""},
+                },
+            )
+            assert ch.status_code == 201
+            ch_id = ch.json()["id"]
+
+            test_res = await client.post(f"/api/notifications/channels/{ch_id}/test")
+            assert test_res.status_code == 200
+            assert test_res.json()["success"] is False
+
+            logs = (await client.get("/api/notifications/logs")).json()
+            assert len(logs) >= 1
+
+    asyncio.run(_run())
+
+
+def test_templates_discovery_and_interface_import(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _setup_db(tmp_path, monkeypatch)
+    from app.discovery import parse_target_ips
+    from app.main import app
+
+    assert parse_target_ips("192.168.10.1-3") == ["192.168.10.1", "192.168.10.2", "192.168.10.3"]
+    assert len(parse_target_ips("10.0.0.0/29")) == 6
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            tpls = (await client.get("/api/templates")).json()
+            assert any(t["id"] == "cisco_switch" for t in tpls)
+
+            imp = await client.post(
+                "/api/discovery/import",
+                json={
+                    "hosts": [
+                        {
+                            "name": "sw-lab-01",
+                            "address": "10.50.0.1",
+                            "host_group": "Lab",
+                            "os_type": "Cisco IOS",
+                            "template_id": "cisco_switch",
+                        }
+                    ]
+                },
+            )
+            assert imp.status_code == 200
+            data = imp.json()
+            assert data["imported_count"] == 1
+            assert data["imported"][0]["services_created"] >= 4
+            host_id = data["imported"][0]["host_id"]
+
+            if_imp = await client.post(
+                "/api/discovery/snmp-interfaces/import",
+                json={
+                    "host_id": host_id,
+                    "interfaces": [
+                        {
+                            "if_index": "1",
+                            "name": "GigabitEthernet0/1",
+                            "alias": "Uplink Core",
+                            "monitor_status": True,
+                            "monitor_traffic": True,
+                        }
+                    ],
+                },
+            )
+            assert if_imp.status_code == 200
+            assert if_imp.json()["created_count"] == 2
+
+    asyncio.run(_run())

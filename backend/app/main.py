@@ -1,0 +1,106 @@
+"""NetPulse FastAPI application entrypoint with WebSocket live feed and SPA static serving."""
+
+from __future__ import annotations
+
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .database import init_db
+from .poller import poller
+from .routers import discovery, hosts, incidents, notifications, overview, services, sla
+from .seed import seed_if_empty
+
+
+class ConnectionManager:
+    def __init__(self) -> None:
+        self.active: set[WebSocket] = set()
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self.active.add(ws)
+
+    def disconnect(self, ws: WebSocket) -> None:
+        self.active.discard(ws)
+
+    async def broadcast(self, message: dict[str, Any]) -> None:
+        dead: list[WebSocket] = []
+        for ws in list(self.active):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.active.discard(ws)
+
+
+ws_manager = ConnectionManager()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    if os.environ.get("NETPULSE_DEMO_SEED") == "1":
+        seed_if_empty()
+    poller.set_broadcaster(ws_manager.broadcast)
+    if os.environ.get("NETPULSE_DISABLE_POLLER") != "1":
+        poller.start()
+    yield
+    await poller.stop()
+
+
+app = FastAPI(
+    title="Legion_Network Monitoring API",
+    description="Legion_Network — Centreon-inspired IT & Network Supervision Platform",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(overview.router)
+app.include_router(hosts.router)
+app.include_router(services.router)
+app.include_router(incidents.router)
+app.include_router(sla.router)
+app.include_router(notifications.router)
+app.include_router(discovery.router)
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket) -> None:
+    await ws_manager.connect(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        ws_manager.disconnect(ws)
+    except Exception:
+        ws_manager.disconnect(ws)
+
+
+# Serve built React/Vite SPA when frontend/dist exists
+FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        candidate = FRONTEND_DIST / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST / "index.html"))

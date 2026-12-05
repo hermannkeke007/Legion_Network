@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded badge background -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)" stroke="url(#accent)" stroke-width="3"/>
+  <!-- Shield outline -->
+  <path d="M32 10L50 17.5V31.5C50 43.2 42.3 51.4 32 55C21.7 51.4 14 43.2 14 31.5V17.5L32 10Z"
+        fill="#0ea5e9" fill-opacity="0.12" stroke="url(#accent)" stroke-width="2.8" stroke-linejoin="round"/>
+  <!-- Network pulse waveform inside shield -->
+  <path d="M19 33H25.5L29 24L34.5 41L38.5 31H45"
+        stroke="url(#accent)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Active node dot -->
+  <circle cx="32" cy="17.5" r="2.6" fill="#34d399"/>
+</svg>

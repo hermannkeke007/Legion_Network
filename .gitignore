@@ -1,0 +1,30 @@
+# Python / uv virtual environment
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local SQLite database & runtime files
+backend/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Local portable Node runtime & npm dependencies
+.node/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Windows shortcuts & OS files
+*.lnk
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# IDE & env secrets
+.vscode/
+.idea/
+.env
+.env.local
