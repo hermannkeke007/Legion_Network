@@ -15,6 +15,7 @@ class HostCreate(BaseModel):
     snmp_community: str = Field(default="public", max_length=100)
     snmp_version: Literal["1", "2c"] = "2c"
     snmp_port: int = Field(default=161, ge=1, le=65535)
+    ssh_credential_id: Optional[int] = None
     is_simulated: bool = False
     enabled: bool = True
     check_interval: int = Field(default=30, ge=5, le=3600)
@@ -30,6 +31,7 @@ class HostUpdate(BaseModel):
     snmp_community: Optional[str] = Field(default=None, max_length=100)
     snmp_version: Optional[Literal["1", "2c"]] = None
     snmp_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    ssh_credential_id: Optional[int] = None
     is_simulated: Optional[bool] = None
     enabled: Optional[bool] = None
     check_interval: Optional[int] = Field(default=None, ge=5, le=3600)

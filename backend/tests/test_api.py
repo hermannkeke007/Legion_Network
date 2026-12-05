@@ -320,11 +320,86 @@ def test_ssh_clients_and_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             u, p, en, port = _resolve_credential(cred_data["id"], "", "", "", 22)
             assert u == "cisco" and p == "SuperSecretPassword123!" and en == "EnableSecret!" and port == 22
 
+            # Verify per-router credential resolution (different passwords per router!)
+            cred2 = (
+                await client.post(
+                    "/api/ssh/credentials",
+                    json={
+                        "name": "Router2 Admin",
+                        "username": "r2admin",
+                        "password": "R2DifferentPassword!",
+                        "enable_password": "",
+                        "port": 2222,
+                        "device_mode": "cisco",
+                    },
+                )
+            ).json()
+
+            h1 = (
+                await client.post(
+                    "/api/hosts",
+                    json={
+                        "name": "r1-edge",
+                        "address": "10.10.1.1",
+                        "ssh_credential_id": cred_data["id"],
+                        "is_simulated": True,
+                    },
+                )
+            ).json()
+            h2 = (
+                await client.post(
+                    "/api/hosts",
+                    json={
+                        "name": "r2-core",
+                        "address": "10.10.1.2",
+                        "ssh_credential_id": cred2["id"],
+                        "is_simulated": True,
+                    },
+                )
+            ).json()
+
+            from app.routers.ssh import AutomationTarget, _resolve_target_credential
+
+            u1, p1, en1, port1, lbl1 = _resolve_target_credential(
+                AutomationTarget(host_id=h1["id"], name="r1-edge", address="10.10.1.1"),
+                None, "", "", "", 22,
+            )
+            u2, p2, en2, port2, lbl2 = _resolve_target_credential(
+                AutomationTarget(host_id=h2["id"], name="r2-core", address="10.10.1.2"),
+                None, "", "", "", 22,
+            )
+            assert (u1, p1, en1, port1, lbl1) == ("cisco", "SuperSecretPassword123!", "EnableSecret!", 22, "Cisco Lab")
+            assert (u2, p2, en2, port2, lbl2) == ("r2admin", "R2DifferentPassword!", "", 2222, "Router2 Admin")
+
+            # Verify direct per-target inline username/password override (no vault profile needed)
+            u3, p3, en3, port3, lbl3 = _resolve_target_credential(
+                AutomationTarget(
+                    name="r3",
+                    address="10.10.1.3",
+                    port=2200,
+                    username="r3user",
+                    password="InlineR3Password!",
+                    enable_password="InlineEnable!",
+                ),
+                cred_data["id"], "", "", "", 22,
+            )
+            assert (u3, p3, en3, port3) == ("r3user", "InlineR3Password!", "InlineEnable!", 2200)
+            assert "Individuel" in lbl3
+
+            # Verify direct per-host SSH credential save endpoint
+            save_h1 = await client.post(
+                f"/api/hosts/{h1['id']}/ssh-credentials",
+                json={"username": "direct-r1", "password": "DirectPassword1!", "enable_password": "En1", "port": 22},
+            )
+            assert save_h1.status_code == 200
+            assert save_h1.json()["saved"] is True
+
             # Playbooks endpoint
             pbs = (await client.get("/api/automation/playbooks")).json()
             assert any(pb["id"] == "cisco_backup_config" for pb in pbs)
 
-            # Delete credential
+            # Delete credentials
             assert (await client.delete(f"/api/ssh/credentials/{cred_data['id']}")).status_code == 200
+            assert (await client.delete(f"/api/ssh/credentials/{cred2['id']}")).status_code == 200
 
     asyncio.run(_run())

@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { Play, Plus, Server, Terminal, Trash2, Wrench } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { KeyRound, Play, Plus, Server, Terminal, Trash2, Wrench } from 'lucide-react';
 import { api } from '../api';
-import type { Host } from '../types';
+import type { Host, SshCredential } from '../types';
 import { DowntimeModal } from '../components/Modals';
 import { formatRelativeTime, StateFlags, StatusBadge } from '../components/StatusBadge';
 
@@ -24,6 +24,20 @@ export const HostsPage: React.FC<HostsPageProps> = ({
 }) => {
   const [checkingHostId, setCheckingHostId] = useState<number | null>(null);
   const [downtimeHost, setDowntimeHost] = useState<Host | null>(null);
+  const [credentials, setCredentials] = useState<SshCredential[]>([]);
+  const [editingSshHostId, setEditingSshHostId] = useState<number | null>(null);
+  const [sshUser, setSshUser] = useState('admin');
+  const [sshPass, setSshPass] = useState('');
+  const [sshEnable, setSshEnable] = useState('');
+  const [sshPort, setSshPort] = useState(22);
+
+  const loadCredentials = () => {
+    api.listSshCredentials().then(setCredentials).catch(() => {});
+  };
+
+  useEffect(() => {
+    loadCredentials();
+  }, []);
 
   const filtered = hosts.filter((h) => {
     if (!globalSearch.trim()) return true;
@@ -98,6 +112,101 @@ export const HostsPage: React.FC<HostsPageProps> = ({
                 <span className="rounded bg-slate-800 px-2 py-0.5 font-mono">
                   SNMP v{h.snmp_version} :{h.snmp_port}
                 </span>
+              </div>
+
+              {/* Per-host SSH credential selector + direct inline password editor */}
+              <div className="mt-2.5 space-y-1.5 text-[11px]">
+                <div className="flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <select
+                    value={h.ssh_credential_id || 0}
+                    onChange={async (e) => {
+                      const val = Number(e.target.value);
+                      await api.updateHost(h.id, { ssh_credential_id: val || null });
+                      onRefresh();
+                    }}
+                    title="Profil SSH dédié à cet équipement"
+                    className="min-w-0 flex-1 rounded border border-slate-800 bg-slate-950/70 px-2 py-1 text-[11px] text-slate-300 outline-none focus:border-emerald-500"
+                  >
+                    <option value={0}>Profil SSH : Aucun (par défaut)</option>
+                    {credentials.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        🔒 {c.name} ({c.username})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editingSshHostId === h.id) {
+                        setEditingSshHostId(null);
+                      } else {
+                        setEditingSshHostId(h.id);
+                        setSshUser('admin');
+                        setSshPass('');
+                        setSshEnable('');
+                        setSshPort(22);
+                      }
+                    }}
+                    className="shrink-0 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                  >
+                    {editingSshHostId === h.id ? 'Fermer' : 'MDP'}
+                  </button>
+                </div>
+
+                {editingSshHostId === h.id && (
+                  <div className="space-y-1.5 rounded-lg border border-emerald-500/30 bg-slate-950/90 p-2.5">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <input
+                        value={sshUser}
+                        onChange={(e) => setSshUser(e.target.value)}
+                        placeholder="User SSH"
+                        className="col-span-2 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100"
+                      />
+                      <input
+                        type="number"
+                        value={sshPort}
+                        onChange={(e) => setSshPort(Number(e.target.value))}
+                        placeholder="22"
+                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        type="password"
+                        value={sshPass}
+                        onChange={(e) => setSshPass(e.target.value)}
+                        placeholder="Mot de passe SSH"
+                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
+                      />
+                      <input
+                        type="password"
+                        value={sshEnable}
+                        onChange={(e) => setSshEnable(e.target.value)}
+                        placeholder="Enable (opt.)"
+                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!sshUser.trim()}
+                      onClick={async () => {
+                        await api.saveHostSshCredentials(h.id, {
+                          username: sshUser.trim(),
+                          password: sshPass,
+                          enable_password: sshEnable,
+                          port: sshPort,
+                        });
+                        setEditingSshHostId(null);
+                        loadCredentials();
+                        onRefresh();
+                      }}
+                      className="w-full rounded bg-emerald-600 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                    >
+                      Enregistrer le mot de passe chiffré
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="mt-3 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-[11px]">

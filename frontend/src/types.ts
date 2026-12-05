@@ -12,6 +12,8 @@ export interface Host {
   snmp_community: string;
   snmp_version: '1' | '2c';
   snmp_port: number;
+  ssh_credential_id?: number | null;
+  ssh_credential_name?: string | null;
   is_simulated: number;
   enabled: number;
   check_interval: number;
@@ -363,6 +365,7 @@ export interface AutomationTargetResult {
   name: string;
   address: string;
   port?: number;
+  credential_used?: string;
   success: boolean;
   duration_ms: number;
   output: string;

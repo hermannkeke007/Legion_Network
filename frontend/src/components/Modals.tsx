@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
-import type { CheckType, FingerprintResult, Host, HostTemplate, SnmpPreset } from '../types';
+import type { CheckType, FingerprintResult, Host, HostTemplate, SnmpPreset, SshCredential } from '../types';
 
 const ModalShell: React.FC<{ title: string; onClose: () => void; children: React.ReactNode }> = ({
   title,
@@ -37,6 +37,12 @@ export const HostModal: React.FC<{
   const [isSimulated, setIsSimulated] = useState(false);
   const [templateId, setTemplateId] = useState('generic_ping');
   const [templates, setTemplates] = useState<HostTemplate[]>([]);
+  const [sshCredentialId, setSshCredentialId] = useState<number>(0);
+  const [sshCredentials, setSshCredentials] = useState<SshCredential[]>([]);
+  const [directSshUser, setDirectSshUser] = useState('');
+  const [directSshPass, setDirectSshPass] = useState('');
+  const [directSshEnable, setDirectSshEnable] = useState('');
+  const [directSshPort, setDirectSshPort] = useState(22);
   const [detecting, setDetecting] = useState(false);
   const [fpResult, setFpResult] = useState<FingerprintResult | null>(null);
   const [saving, setSaving] = useState(false);
@@ -44,6 +50,7 @@ export const HostModal: React.FC<{
 
   useEffect(() => {
     api.listTemplates().then(setTemplates).catch(() => {});
+    api.listSshCredentials().then(setSshCredentials).catch(() => {});
   }, []);
 
   const handleAutoDetect = async () => {
@@ -93,7 +100,7 @@ export const HostModal: React.FC<{
     setError('');
     setSaving(true);
     try {
-      await api.createHost({
+      const created = await api.createHost({
         name,
         alias,
         address,
@@ -102,10 +109,19 @@ export const HostModal: React.FC<{
         snmp_community: snmpCommunity,
         snmp_version: snmpVersion,
         snmp_port: snmpPort,
+        ssh_credential_id: sshCredentialId || null,
         check_interval: checkInterval,
         is_simulated: isSimulated,
         template_id: templateId,
       });
+      if (!sshCredentialId && directSshUser.trim()) {
+        await api.saveHostSshCredentials(created.id, {
+          username: directSshUser.trim(),
+          password: directSshPass,
+          enable_password: directSshEnable,
+          port: directSshPort,
+        });
+      }
       onSaved();
       onClose();
     } catch (err) {
@@ -261,6 +277,55 @@ export const HostModal: React.FC<{
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
             />
           </div>
+        </div>
+
+        <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+          <label className="block font-medium text-emerald-300">
+            Identifiants SSH propres à cet équipement (optionnel — chiffrés localement)
+          </label>
+          <select
+            value={sshCredentialId}
+            onChange={(e) => setSshCredentialId(Number(e.target.value))}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100 outline-none focus:border-emerald-500"
+          >
+            <option value={0}>Saisir un mot de passe individuel ci-dessous (ou aucun)</option>
+            {sshCredentials.map((c) => (
+              <option key={c.id} value={c.id}>
+                🔒 Utiliser le profil existant : {c.name} ({c.username})
+              </option>
+            ))}
+          </select>
+          {sshCredentialId === 0 && (
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={directSshUser}
+                onChange={(e) => setDirectSshUser(e.target.value)}
+                placeholder="Utilisateur SSH (ex: admin)"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-100"
+              />
+              <input
+                type="number"
+                value={directSshPort}
+                onChange={(e) => setDirectSshPort(Number(e.target.value))}
+                placeholder="Port 22"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-100"
+              />
+              <input
+                type="password"
+                value={directSshPass}
+                onChange={(e) => setDirectSshPass(e.target.value)}
+                placeholder="Mot de passe SSH"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+              />
+              <input
+                type="password"
+                value={directSshEnable}
+                onChange={(e) => setDirectSshEnable(e.target.value)}
+                placeholder="Mot de passe Enable (opt.)"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+              />
+            </div>
+          )}
         </div>
 
         <label className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 text-slate-300">

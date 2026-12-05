@@ -53,8 +53,20 @@ export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) =
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
-    if (initialHostAddress) setHost(initialHostAddress);
-  }, [initialHostAddress]);
+    if (initialHostAddress) {
+      setHost(initialHostAddress);
+      const matchedHost = hosts.find((h) => h.address === initialHostAddress);
+      if (matchedHost?.ssh_credential_id) {
+        setCredentialId(matchedHost.ssh_credential_id);
+        const found = credentials.find((c) => c.id === matchedHost.ssh_credential_id);
+        if (found) {
+          setUsername(found.username);
+          setPort(found.port);
+          setPassword('');
+        }
+      }
+    }
+  }, [initialHostAddress, hosts, credentials]);
 
   useEffect(() => {
     api.getSshClients().then((c) => setPuttyAvailable(c.putty_available)).catch(() => {});
@@ -263,7 +275,20 @@ export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) =
               <select
                 value={hosts.some((h) => h.address === host) ? host : ''}
                 onChange={(e) => {
-                  if (e.target.value) setHost(e.target.value);
+                  const addr = e.target.value;
+                  if (addr) {
+                    setHost(addr);
+                    const matchedHost = hosts.find((h) => h.address === addr);
+                    if (matchedHost?.ssh_credential_id) {
+                      setCredentialId(matchedHost.ssh_credential_id);
+                      const cred = credentials.find((c) => c.id === matchedHost.ssh_credential_id);
+                      if (cred) {
+                        setUsername(cred.username);
+                        setPort(cred.port);
+                        setPassword('');
+                      }
+                    }
+                  }
                 }}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100 outline-none"
               >

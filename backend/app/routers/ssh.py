@@ -99,6 +99,10 @@ class AutomationTarget(BaseModel):
     name: str = Field(default="", max_length=120)
     address: str = Field(..., min_length=1, max_length=255)
     port: Optional[int] = Field(default=None, ge=1, le=65535)
+    credential_id: Optional[int] = None
+    username: Optional[str] = Field(default=None, max_length=80)
+    password: Optional[str] = Field(default=None, max_length=255)
+    enable_password: Optional[str] = Field(default=None, max_length=255)
 
 
 class AutomationExecuteRequest(BaseModel):
@@ -214,6 +218,7 @@ async def create_ssh_credential(payload: SshCredentialCreate) -> dict:
 @router.delete("/api/ssh/credentials/{cred_id}")
 async def delete_ssh_credential(cred_id: int) -> dict:
     with db_session() as conn:
+        conn.execute("UPDATE hosts SET ssh_credential_id = NULL WHERE ssh_credential_id = ?", (cred_id,))
         cur = conn.execute("DELETE FROM ssh_credentials WHERE id = ?", (cred_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Profil SSH introuvable")
@@ -451,21 +456,65 @@ def _run_commands_on_host_sync(
             pass
 
 
-@router.post("/api/automation/execute")
-async def execute_bulk_ssh(payload: AutomationExecuteRequest) -> dict:
-    username, password, enable_password, default_port = _resolve_credential(
-        payload.credential_id,
-        payload.username,
-        payload.password,
-        payload.enable_password,
-        payload.port,
-    )
-    if not username:
-        raise HTTPException(
-            status_code=400,
-            detail="Sélectionne un profil SSH du coffre ou saisis un nom d'utilisateur.",
+def _resolve_target_credential(
+    target: AutomationTarget,
+    fallback_credential_id: Optional[int],
+    manual_username: str,
+    manual_password: str,
+    manual_enable: str,
+    manual_port: int,
+) -> tuple[str, str, str, int, str]:
+    """Resolve per-router SSH credentials:
+    1. Direct inline username/password entered for this specific router
+    2. Explicit target credential_id
+    3. Host's assigned ssh_credential_id
+    4. Global default credential_id or global manual fields
+    """
+    if target.username and target.username.strip():
+        return (
+            target.username.strip(),
+            target.password or "",
+            target.enable_password or "",
+            target.port or manual_port,
+            f"Individuel ({target.username.strip()})",
         )
 
+    effective_cred_id = target.credential_id
+    if not effective_cred_id and target.host_id:
+        with db_session() as conn:
+            hrow = conn.execute(
+                "SELECT ssh_credential_id FROM hosts WHERE id = ?", (target.host_id,)
+            ).fetchone()
+            if hrow and hrow["ssh_credential_id"]:
+                effective_cred_id = int(hrow["ssh_credential_id"])
+    if not effective_cred_id:
+        effective_cred_id = fallback_credential_id
+
+    if effective_cred_id:
+        with db_session() as conn:
+            crow = conn.execute(
+                "SELECT * FROM ssh_credentials WHERE id = ?", (effective_cred_id,)
+            ).fetchone()
+        if crow:
+            return (
+                crow["username"],
+                decrypt_secret(crow["password_enc"]),
+                decrypt_secret(crow["enable_password_enc"]),
+                target.port or int(crow["port"] or 22),
+                crow["name"],
+            )
+
+    return (
+        manual_username.strip(),
+        manual_password,
+        manual_enable,
+        target.port or manual_port,
+        "Par défaut",
+    )
+
+
+@router.post("/api/automation/execute")
+async def execute_bulk_ssh(payload: AutomationExecuteRequest) -> dict:
     cmd_lines = [line.strip() for line in payload.commands.splitlines() if line.strip()]
     if not cmd_lines:
         raise HTTPException(status_code=400, detail="Aucune commande à exécuter.")
@@ -475,30 +524,51 @@ async def execute_bulk_ssh(payload: AutomationExecuteRequest) -> dict:
 
     async def run_one(t: AutomationTarget) -> dict[str, Any]:
         async with sem:
-            return await asyncio.to_thread(
+            u, p, en, port, cred_label = _resolve_target_credential(
+                t,
+                payload.credential_id,
+                payload.username,
+                payload.password,
+                payload.enable_password,
+                payload.port,
+            )
+            if not u:
+                return {
+                    "name": t.name or t.address,
+                    "address": t.address,
+                    "port": port,
+                    "credential_used": cred_label,
+                    "success": False,
+                    "duration_ms": 0.0,
+                    "output": "",
+                    "error": "Aucun profil SSH ni utilisateur configuré pour cet équipement.",
+                }
+            res = await asyncio.to_thread(
                 _run_commands_on_host_sync,
                 t,
                 cmd_lines,
                 payload.device_mode,
-                username,
-                password,
-                enable_password,
-                default_port,
+                u,
+                p,
+                en,
+                port,
                 payload.use_enable,
                 payload.legacy_cisco,
                 payload.timeout,
             )
+            res["credential_used"] = cred_label
+            return res
 
     results = await asyncio.gather(*[run_one(t) for t in payload.targets])
     total_ms = round((time.perf_counter() - t0) * 1000, 1)
     ok_count = sum(1 for r in results if r["success"])
     fail_count = len(results) - ok_count
 
-    # Persist execution summary (never credentials)
     compact_results = [
         {
             "name": r["name"],
             "address": r["address"],
+            "credential_used": r.get("credential_used", ""),
             "success": r["success"],
             "duration_ms": r["duration_ms"],
             "error": r["error"],

@@ -36,6 +36,12 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
 
   // Bulk execution state
   const [selectedHostIds, setSelectedHostIds] = useState<Record<number, boolean>>({});
+  const [hostCredOverrides, setHostCredOverrides] = useState<Record<number, number>>({});
+  const [showIndividualCreds, setShowIndividualCreds] = useState(true);
+  const [perTargetCreds, setPerTargetCreds] = useState<
+    Record<string, { username: string; password: string; enable_password: string; port: number }>
+  >({});
+  const [savedToast, setSavedToast] = useState('');
   const [groupFilter, setGroupFilter] = useState('ALL');
   const [extraIps, setExtraIps] = useState('');
   const [credentialId, setCredentialId] = useState<number>(0);
@@ -95,11 +101,53 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const updateRowCred = (
+    key: string,
+    field: 'username' | 'password' | 'enable_password' | 'port',
+    val: string | number
+  ) => {
+    setPerTargetCreds((prev) => {
+      const cur = prev[key] || { username: '', password: '', enable_password: '', port: 22 };
+      return { ...prev, [key]: { ...cur, [field]: val } };
+    });
+  };
+
   const selectedTargets = [
     ...hosts
       .filter((h) => selectedHostIds[h.id])
-      .map((h) => ({ host_id: h.id, name: h.name, address: h.address })),
-    ...extraIpList.map((ip) => ({ name: ip, address: ip })),
+      .map((h) => {
+        const key = `host-${h.id}`;
+        const inline = perTargetCreds[key];
+        const hasInline = Boolean(inline?.username?.trim());
+        return {
+          host_id: h.id,
+          name: h.name,
+          address: h.address,
+          port: hasInline ? inline.port || 22 : undefined,
+          credential_id: hasInline
+            ? null
+            : hostCredOverrides[h.id] !== undefined
+            ? hostCredOverrides[h.id] || null
+            : h.ssh_credential_id || null,
+          username: hasInline ? inline.username.trim() : undefined,
+          password: hasInline ? inline.password : undefined,
+          enable_password: hasInline ? inline.enable_password : undefined,
+        };
+      }),
+    ...extraIpList.map((ip) => {
+      const key = `ip-${ip}`;
+      const inline = perTargetCreds[key];
+      const hasInline = Boolean(inline?.username?.trim());
+      return {
+        name: ip,
+        address: ip,
+        port: hasInline ? inline.port || 22 : undefined,
+        credential_id: null,
+        username: hasInline ? inline.username.trim() : undefined,
+        password: hasInline ? inline.password : undefined,
+        enable_password: hasInline ? inline.enable_password : undefined,
+      };
+    }),
   ];
 
   const applyPlaybook = (pb: AutomationPlaybook) => {
@@ -261,53 +309,136 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
 
               {visibleHosts.length > 0 ? (
                 <>
-                  <div className="mb-2 flex gap-2 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const next = { ...selectedHostIds };
-                        visibleHosts.forEach((h) => (next[h.id] = true));
-                        setSelectedHostIds(next);
-                      }}
-                      className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-sky-300 hover:bg-slate-700"
-                    >
-                      Tout cocher ({visibleHosts.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedHostIds({})}
-                      className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-300 hover:bg-slate-700"
-                    >
-                      Tout décocher
-                    </button>
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = { ...selectedHostIds };
+                          visibleHosts.forEach((h) => (next[h.id] = true));
+                          setSelectedHostIds(next);
+                        }}
+                        className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-sky-300 hover:bg-slate-700"
+                      >
+                        Tout cocher ({visibleHosts.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedHostIds({})}
+                        className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-300 hover:bg-slate-700"
+                      >
+                        Tout décocher
+                      </button>
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-emerald-300">
+                      <input
+                        type="checkbox"
+                        checked={showIndividualCreds}
+                        onChange={(e) => setShowIndividualCreds(e.target.checked)}
+                      />
+                      <span>Mots de passe individuels</span>
+                    </label>
                   </div>
 
-                  <div className="max-h-56 divide-y divide-slate-800/70 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60">
-                    {visibleHosts.map((h) => (
-                      <label
-                        key={h.id}
-                        className="flex cursor-pointer items-center justify-between px-3 py-2 hover:bg-slate-800/50"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(selectedHostIds[h.id])}
-                            onChange={(e) =>
-                              setSelectedHostIds((prev) => ({ ...prev, [h.id]: e.target.checked }))
-                            }
-                          />
-                          <div className="truncate">
-                            <div className="font-semibold text-white">{h.name}</div>
-                            <div className="font-mono text-[10px] text-slate-400">
-                              {h.address} • {h.os_type}
-                            </div>
+                  {savedToast && (
+                    <div className="mb-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
+                      {savedToast}
+                    </div>
+                  )}
+
+                  <div className="max-h-72 divide-y divide-slate-800/70 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60">
+                    {visibleHosts.map((h) => {
+                      const key = `host-${h.id}`;
+                      const checked = Boolean(selectedHostIds[h.id]);
+                      const inline = perTargetCreds[key] || {
+                        username: '',
+                        password: '',
+                        enable_password: '',
+                        port: 22,
+                      };
+                      const effectiveCred =
+                        hostCredOverrides[h.id] !== undefined
+                          ? hostCredOverrides[h.id]
+                          : h.ssh_credential_id || 0;
+                      return (
+                        <div key={h.id} className="px-3 py-2 hover:bg-slate-800/40">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedHostIds((prev) => ({ ...prev, [h.id]: e.target.checked }))
+                                }
+                              />
+                              <div className="truncate">
+                                <div className="font-semibold text-white">{h.name}</div>
+                                <div className="font-mono text-[10px] text-slate-400">
+                                  {h.address} • {h.os_type}
+                                </div>
+                              </div>
+                            </label>
+                            <select
+                              value={effectiveCred}
+                              onChange={(e) =>
+                                setHostCredOverrides((prev) => ({
+                                  ...prev,
+                                  [h.id]: Number(e.target.value),
+                                }))
+                              }
+                              title="Profil SSH du coffre pour cet équipement"
+                              className="max-w-[135px] rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] text-emerald-300 outline-none"
+                            >
+                              <option value={0}>Par défaut</option>
+                              {credentials.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  🔒 {c.name}
+                                </option>
+                              ))}
+                            </select>
                           </div>
+
+                          {checked && showIndividualCreds && (
+                            <div className="mt-2 grid grid-cols-12 gap-1.5 pl-6">
+                              <input
+                                value={inline.username}
+                                onChange={(e) => updateRowCred(key, 'username', e.target.value)}
+                                placeholder="User SSH"
+                                className="col-span-3 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 placeholder-slate-500 outline-none focus:border-emerald-500"
+                              />
+                              <input
+                                type="password"
+                                value={inline.password}
+                                onChange={(e) => updateRowCred(key, 'password', e.target.value)}
+                                placeholder="Mot de passe"
+                                className="col-span-4 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100 placeholder-slate-500 outline-none focus:border-emerald-500"
+                              />
+                              <input
+                                type="password"
+                                value={inline.enable_password}
+                                onChange={(e) => updateRowCred(key, 'enable_password', e.target.value)}
+                                placeholder="Enable (opt.)"
+                                className="col-span-3 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100 placeholder-slate-500 outline-none focus:border-emerald-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={!inline.username.trim()}
+                                onClick={async () => {
+                                  const res = await api.saveHostSshCredentials(h.id, inline);
+                                  setHostCredOverrides((prev) => ({ ...prev, [h.id]: res.ssh_credential_id }));
+                                  setSavedToast(`MDP chiffré enregistré pour ${h.name} (${res.ssh_credential_name}).`);
+                                  await loadAll();
+                                }}
+                                title="Enregistrer ce mot de passe chiffré sur cet hôte"
+                                className="col-span-2 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-1 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
+                              >
+                                Sauv.
+                              </button>
+                            </div>
+                          )}
                         </div>
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
-                          {h.host_group}
-                        </span>
-                      </label>
-                    ))}
+                      );
+                    })}
                   </div>
                 </>
               ) : (
@@ -327,6 +458,49 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
                   placeholder={'192.168.1.1\n192.168.1.2\n192.168.1.3'}
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
                 />
+                {extraIpList.length > 0 && showIndividualCreds && (
+                  <div className="mt-2 space-y-1.5 rounded-lg border border-slate-800 bg-slate-950/60 p-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Identifiants individuels pour les IP saisies (laisse vide pour utiliser le profil par défaut)
+                    </div>
+                    {extraIpList.map((ip) => {
+                      const key = `ip-${ip}`;
+                      const inline = perTargetCreds[key] || {
+                        username: '',
+                        password: '',
+                        enable_password: '',
+                        port: 22,
+                      };
+                      return (
+                        <div key={ip} className="grid grid-cols-12 items-center gap-1.5">
+                          <span className="col-span-3 truncate font-mono text-[11px] font-semibold text-sky-300">
+                            {ip}
+                          </span>
+                          <input
+                            value={inline.username}
+                            onChange={(e) => updateRowCred(key, 'username', e.target.value)}
+                            placeholder="User"
+                            className="col-span-3 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 placeholder-slate-500"
+                          />
+                          <input
+                            type="password"
+                            value={inline.password}
+                            onChange={(e) => updateRowCred(key, 'password', e.target.value)}
+                            placeholder="Mot de passe"
+                            className="col-span-3 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100 placeholder-slate-500"
+                          />
+                          <input
+                            type="password"
+                            value={inline.enable_password}
+                            onChange={(e) => updateRowCred(key, 'enable_password', e.target.value)}
+                            placeholder="Enable"
+                            className="col-span-3 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100 placeholder-slate-500"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -334,7 +508,7 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
             <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 text-xs space-y-3">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 font-semibold text-white">
-                  <Lock className="h-3.5 w-3.5 text-emerald-400" /> 2. Identifiants SSH
+                  <Lock className="h-3.5 w-3.5 text-emerald-400" /> 2. Profil SSH par défaut (repli)
                 </span>
                 <button
                   type="button"
@@ -559,6 +733,11 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
                           )}
                           <span className="font-semibold text-white">{r.name}</span>
                           <span className="font-mono text-[11px] text-slate-400">({r.address})</span>
+                          {r.credential_used && (
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                              🔒 {r.credential_used}
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-[11px] text-slate-500">{r.duration_ms} ms</span>

@@ -57,6 +57,14 @@ export const api = {
     request<Host>(`/api/hosts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteHost: (id: number) => request(`/api/hosts/${id}`, { method: 'DELETE' }),
   forceHostCheck: (id: number) => request(`/api/hosts/${id}/check`, { method: 'POST' }),
+  saveHostSshCredentials: (
+    hostId: number,
+    data: { username: string; password: string; enable_password: string; port: number }
+  ) =>
+    request<{ saved: boolean; ssh_credential_id: number; ssh_credential_name: string }>(
+      `/api/hosts/${hostId}/ssh-credentials`,
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
 
   // Services
   listServices: (params?: {

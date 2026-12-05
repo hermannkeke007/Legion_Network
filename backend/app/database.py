@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS hosts (
     snmp_community TEXT NOT NULL DEFAULT 'public',
     snmp_version TEXT NOT NULL DEFAULT '2c',
     snmp_port INTEGER NOT NULL DEFAULT 161,
+    ssh_credential_id INTEGER,
     is_simulated INTEGER NOT NULL DEFAULT 0,
     enabled INTEGER NOT NULL DEFAULT 1,
     check_interval INTEGER NOT NULL DEFAULT 30,
@@ -220,3 +221,7 @@ CREATE TABLE IF NOT EXISTS automation_runs (
 def init_db() -> None:
     with db_session() as conn:
         conn.executescript(SCHEMA_SQL)
+        # Safe migration for existing databases created before ssh_credential_id
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(hosts)").fetchall()}
+        if "ssh_credential_id" not in cols:
+            conn.execute("ALTER TABLE hosts ADD COLUMN ssh_credential_id INTEGER")

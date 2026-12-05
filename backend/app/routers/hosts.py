@@ -8,11 +8,13 @@ import sqlite3
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from ..database import db_session
 from ..models import AcknowledgeRequest, HostCreate, HostUpdate
 from ..poller import poller, utc_now_str
 from ..templates import TEMPLATE_BY_ID, apply_template_to_host
+from ..vault import encrypt_secret
 
 router = APIRouter(prefix="/api/hosts", tags=["hosts"])
 
@@ -22,11 +24,13 @@ async def list_hosts(group: Optional[str] = None, status: Optional[str] = None, 
     with db_session() as conn:
         query = """
             SELECT h.*,
+                c.name AS ssh_credential_name,
                 (SELECT COUNT(*) FROM services s WHERE s.host_id = h.id) AS service_count,
                 (SELECT COUNT(*) FROM services s WHERE s.host_id = h.id AND s.status = 'OK') AS ok_count,
                 (SELECT COUNT(*) FROM services s WHERE s.host_id = h.id AND s.status = 'WARNING') AS warn_count,
                 (SELECT COUNT(*) FROM services s WHERE s.host_id = h.id AND s.status = 'CRITICAL') AS crit_count
             FROM hosts h
+            LEFT JOIN ssh_credentials c ON c.id = h.ssh_credential_id
             WHERE 1=1
         """
         params: list = []
@@ -77,9 +81,9 @@ async def create_host(payload: HostCreate) -> dict:
                 """
                 INSERT INTO hosts (
                     name, alias, address, host_group, os_type,
-                    snmp_community, snmp_version, snmp_port,
+                    snmp_community, snmp_version, snmp_port, ssh_credential_id,
                     is_simulated, enabled, check_interval, last_state_change
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload.name.strip(),
@@ -90,6 +94,7 @@ async def create_host(payload: HostCreate) -> dict:
                     payload.snmp_community,
                     payload.snmp_version,
                     payload.snmp_port,
+                    payload.ssh_credential_id,
                     1 if payload.is_simulated else 0,
                     1 if payload.enabled else 0,
                     payload.check_interval,
@@ -184,3 +189,72 @@ async def acknowledge_host(host_id: int, payload: AcknowledgeRequest) -> dict:
             (host_id, payload.author, payload.comment),
         )
     return {"acknowledged": True, "host_id": host_id}
+
+
+class HostSshCredentialsSave(BaseModel):
+    username: str = Field(..., min_length=1, max_length=80)
+    password: str = Field(default="", max_length=255)
+    enable_password: str = Field(default="", max_length=255)
+    port: int = Field(default=22, ge=1, le=65535)
+
+
+@router.post("/{host_id}/ssh-credentials")
+async def save_host_ssh_credentials(host_id: int, payload: HostSshCredentialsSave) -> dict:
+    """Create or update a dedicated encrypted SSH profile for a specific host."""
+    pw_enc = encrypt_secret(payload.password)
+    en_enc = encrypt_secret(payload.enable_password)
+
+    with db_session() as conn:
+        host = conn.execute(
+            "SELECT id, name, os_type, ssh_credential_id FROM hosts WHERE id = ?",
+            (host_id,),
+        ).fetchone()
+        if not host:
+            raise HTTPException(status_code=404, detail="Hôte introuvable")
+
+        profile_name = f"SSH-{host['name']}"
+        dev_mode = "linux" if "linux" in (host["os_type"] or "").lower() else "cisco"
+
+        existing = conn.execute(
+            "SELECT id FROM ssh_credentials WHERE name = ?", (profile_name,)
+        ).fetchone()
+
+        if existing:
+            cred_id = existing["id"]
+            conn.execute(
+                """
+                UPDATE ssh_credentials
+                SET username = ?, password_enc = ?, enable_password_enc = ?, port = ?, device_mode = ?
+                WHERE id = ?
+                """,
+                (payload.username.strip(), pw_enc, en_enc, payload.port, dev_mode, cred_id),
+            )
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO ssh_credentials (
+                    name, username, password_enc, enable_password_enc, port, device_mode, description
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile_name,
+                    payload.username.strip(),
+                    pw_enc,
+                    en_enc,
+                    payload.port,
+                    dev_mode,
+                    f"Identifiants SSH dédiés à {host['name']}",
+                ),
+            )
+            cred_id = cur.lastrowid
+
+        conn.execute(
+            "UPDATE hosts SET ssh_credential_id = ? WHERE id = ?", (cred_id, host_id)
+        )
+
+    return {
+        "saved": True,
+        "host_id": host_id,
+        "ssh_credential_id": cred_id,
+        "ssh_credential_name": profile_name,
+    }
