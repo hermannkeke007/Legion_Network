@@ -92,6 +92,10 @@ async def run_ping_check(
                 perfdata={"packet_loss_pct": loss_pct},
             )
 
+        # Parse TTL for OS fingerprinting (e.g. TTL=128 or ttl=64)
+        ttl_match = re.search(r"ttl\s*=\s*(\d+)", text, re.IGNORECASE)
+        ttl_val = int(ttl_match.group(1)) if ttl_match else None
+
         if rta_ms is None:
             rta_ms = 0.5
 
@@ -99,13 +103,18 @@ async def run_ping_check(
         if loss_pct > 0 and status == "OK":
             status = "WARNING"
 
+        perf: dict[str, Any] = {"rta_ms": round(rta_ms, 2), "packet_loss_pct": loss_pct}
+        if ttl_val is not None:
+            perf["ttl"] = ttl_val
+
         return CheckOutcome(
             status=status,
-            output=f"PING {status} - Packet loss = {loss_pct:.0f}%, RTA = {rta_ms:.2f} ms",
+            output=f"PING {status} - Packet loss = {loss_pct:.0f}%, RTA = {rta_ms:.2f} ms"
+            + (f", TTL = {ttl_val}" if ttl_val is not None else ""),
             metric_value=round(rta_ms, 2),
             unit="ms",
             duration_ms=elapsed_ms,
-            perfdata={"rta_ms": round(rta_ms, 2), "packet_loss_pct": loss_pct},
+            perfdata=perf,
         )
     except asyncio.TimeoutError:
         return CheckOutcome(

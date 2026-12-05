@@ -10,7 +10,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..database import db_session
-from ..discovery import detect_local_subnets, discover_snmp_interfaces, scan_subnet
+from ..discovery import (
+    detect_local_subnets,
+    discover_snmp_interfaces,
+    fingerprint_single_host,
+    scan_subnet,
+)
 from ..poller import utc_now_str
 from ..templates import HOST_TEMPLATES, TEMPLATE_BY_ID, apply_template_to_host
 
@@ -82,9 +87,26 @@ async def apply_template(host_id: int, payload: ApplyTemplateRequest) -> dict:
         raise HTTPException(status_code=404, detail="Host not found")
 
 
+class FingerprintRequest(BaseModel):
+    address: str = Field(..., min_length=1, max_length=255)
+    snmp_community: str = Field(default="public", max_length=100)
+    snmp_version: Literal["1", "2c"] = "2c"
+    snmp_port: int = Field(default=161, ge=1, le=65535)
+
+
 @router.get("/discovery/local-subnets")
 async def get_local_subnets() -> list[dict]:
     return detect_local_subnets()
+
+
+@router.post("/discovery/fingerprint")
+async def run_os_fingerprint(payload: FingerprintRequest) -> dict:
+    return await fingerprint_single_host(
+        address=payload.address,
+        snmp_community=payload.snmp_community,
+        snmp_version=payload.snmp_version,
+        snmp_port=payload.snmp_port,
+    )
 
 
 @router.post("/discovery/scan")

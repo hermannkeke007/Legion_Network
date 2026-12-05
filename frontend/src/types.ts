@@ -281,15 +281,47 @@ export interface DiscoveredDevice {
   suggested_name: string;
   hostname: string;
   latency_ms: number | null;
+  ttl?: number | null;
   open_ports: number[];
   snmp_reachable: boolean;
   sys_name: string;
   sys_descr: string;
   os_type: string;
+  confidence?: number;
+  evidence?: string[];
+  mac_address?: string;
+  vendor?: string;
+  ssh_banner?: string;
+  http_server?: string;
+  http_title?: string;
   host_group: string;
   suggested_template: string;
   already_monitored: boolean;
   existing_host_name: string | null;
+}
+
+export interface FingerprintResult {
+  address: string;
+  resolved_ip: string;
+  reachable: boolean;
+  latency_ms: number | null;
+  suggested_name: string;
+  hostname: string;
+  open_ports: number[];
+  snmp_reachable: boolean;
+  sys_name: string;
+  sys_descr: string;
+  os_type: string;
+  confidence: number;
+  evidence: string[];
+  ttl: number | null;
+  mac_address: string;
+  vendor: string;
+  ssh_banner: string;
+  http_server: string;
+  http_title: string;
+  suggested_template: string;
+  host_group: string;
 }
 
 export interface SnmpInterfaceItem {

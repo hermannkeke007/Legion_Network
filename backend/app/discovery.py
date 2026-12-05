@@ -13,15 +13,23 @@ from typing import Any, Optional
 from .checks.ping_check import run_ping_check
 from .checks.snmp_check import snmp_get, snmp_walk
 from .database import db_session
+from .fingerprint import (
+    classify_os,
+    grab_http_fingerprint,
+    grab_ssh_banner,
+    read_arp_table,
+)
 
 COMMON_PORTS: list[tuple[int, str]] = [
     (22, "SSH"),
     (23, "Telnet"),
     (53, "DNS"),
     (80, "HTTP"),
+    (135, "RPC"),
     (443, "HTTPS"),
     (445, "SMB"),
     (3389, "RDP"),
+    (8006, "Proxmox"),
     (8080, "HTTP-Alt"),
 ]
 
@@ -159,36 +167,6 @@ def _reverse_dns(ip: str) -> str:
         return ""
 
 
-def _classify_device(
-    sys_descr: str, open_ports: list[int], ip: str
-) -> tuple[str, str, str]:
-    """Infer (os_type, suggested_template, host_group) from SNMP sysDescr and open ports."""
-    low = sys_descr.lower()
-    if "cisco" in low or "catalyst" in low or "ios" in low:
-        return "Cisco IOS", "cisco_switch", "Network Switches"
-    if "fortigate" in low or "fortios" in low:
-        return "FortiOS", "fortigate_fw", "Security / Firewalls"
-    if "mikrotik" in low or "routeros" in low or "juniper" in low or "aruba" in low or "ubiquiti" in low:
-        return "Network OS", "router_gateway", "Network Switches"
-    if "linux" in low or "ubuntu" in low or "debian" in low or "centos" in low or "red hat" in low:
-        return "Linux", "linux_server", "Linux Servers"
-    if "windows" in low:
-        return "Windows", "windows_server", "Windows Servers"
-
-    port_set = set(open_ports)
-    if 3389 in port_set or 445 in port_set:
-        return "Windows", "windows_server", "Windows Servers"
-    if 53 in port_set and (80 in port_set or 443 in port_set):
-        return "Router / Gateway", "router_gateway", "Gateways"
-    if 22 in port_set and not (80 in port_set or 443 in port_set):
-        return "Linux / Network", "linux_server", "Linux Servers"
-    if 80 in port_set or 443 in port_set:
-        return "Web / Appliance", "web_server", "Web Services"
-    if ip.endswith(".1") or ip.endswith(".254"):
-        return "Router / Gateway", "router_gateway", "Gateways"
-    return "Generic", "generic_ping", "Réseau"
-
-
 async def scan_subnet(
     target: str,
     snmp_community: str = "public",
@@ -197,7 +175,7 @@ async def scan_subnet(
     probe_snmp: bool = True,
     probe_ports: bool = True,
 ) -> dict[str, Any]:
-    """Scan a CIDR subnet / IP range concurrently and return discovered devices."""
+    """Scan a CIDR subnet / IP range concurrently with multi-signal OS fingerprinting."""
     t0 = time.perf_counter()
     ips = parse_target_ips(target, max_hosts=256)
 
@@ -213,11 +191,11 @@ async def scan_subnet(
         async with sem:
             ping_res = await run_ping_check(ip, {"count": 1, "timeout": 0.9})
             alive = ping_res.status != "CRITICAL"
+            ttl = ping_res.perfdata.get("ttl") if ping_res.perfdata else None
             open_ports: list[int] = []
 
             if probe_ports:
-                # If ICMP succeeded scan all common ports; if ICMP blocked, probe key TCP ports to catch firewalled hosts
-                ports_to_check = [p for p, _ in COMMON_PORTS] if alive else [22, 80, 443, 3389]
+                ports_to_check = [p for p, _ in COMMON_PORTS] if alive else [22, 80, 443, 445, 3389]
                 checks = await asyncio.gather(
                     *[_probe_tcp_port(ip, p, timeout=0.45) for p in ports_to_check]
                 )
@@ -241,7 +219,7 @@ async def scan_subnet(
                         community=snmp_community,
                         port=snmp_port,
                         version=snmp_version,
-                        timeout=0.9,
+                        timeout=0.85,
                     )
                     if d_resp.get("varbinds"):
                         vb = d_resp["varbinds"][0]
@@ -254,7 +232,7 @@ async def scan_subnet(
                         community=snmp_community,
                         port=snmp_port,
                         version=snmp_version,
-                        timeout=0.9,
+                        timeout=0.85,
                     )
                     if n_resp.get("varbinds"):
                         vb = n_resp["varbinds"][0]
@@ -264,35 +242,68 @@ async def scan_subnet(
                 except Exception:
                     pass
 
-            os_type, suggested_template, host_group = _classify_device(sys_descr, open_ports, ip)
-            best_name = (
-                sys_name.split(".")[0]
-                if sys_name
-                else hostname.split(".")[0]
-                if hostname
-                else f"host-{ip.replace('.', '-')}"
+            # Grab SSH banner & HTTP header/title concurrently if relevant ports are open
+            ssh_task = grab_ssh_banner(ip, 22, timeout=0.85) if 22 in open_ports else asyncio.sleep(0, result="")
+            http_task = (
+                grab_http_fingerprint(ip, open_ports, timeout=1.1)
+                if any(p in open_ports for p in (80, 443, 8080, 8006))
+                else asyncio.sleep(0, result=("", ""))
             )
-            # Sanitize name
-            best_name = re.sub(r"[^a-zA-Z0-9._-]", "-", best_name)[:60] or f"host-{ip}"
+            ssh_banner, (http_server, http_title) = await asyncio.gather(ssh_task, http_task)
 
             return {
                 "address": ip,
-                "suggested_name": best_name,
                 "hostname": hostname,
                 "latency_ms": ping_res.metric_value,
+                "ttl": ttl,
                 "open_ports": open_ports,
                 "snmp_reachable": snmp_reachable,
                 "sys_name": sys_name,
                 "sys_descr": sys_descr,
-                "os_type": os_type,
-                "host_group": host_group,
-                "suggested_template": suggested_template,
+                "ssh_banner": ssh_banner,
+                "http_server": http_server,
+                "http_title": http_title,
                 "already_monitored": ip in existing_ips,
                 "existing_host_name": existing_ips.get(ip),
             }
 
     raw_results = await asyncio.gather(*[inspect_ip(ip) for ip in ips])
-    devices = [r for r in raw_results if r is not None]
+    alive_items = [r for r in raw_results if r is not None]
+
+    # Read local ARP table AFTER the ping sweep so LAN MAC addresses are freshly populated
+    arp_map = await asyncio.to_thread(read_arp_table)
+
+    devices: list[dict[str, Any]] = []
+    for item in alive_items:
+        ip = item["address"]
+        mac = arp_map.get(ip, "")
+        fp = classify_os(
+            ip=ip,
+            ttl=item["ttl"],
+            open_ports=item["open_ports"],
+            sys_descr=item["sys_descr"],
+            ssh_banner=item["ssh_banner"],
+            http_server=item["http_server"],
+            http_title=item["http_title"],
+            mac_address=mac,
+        )
+        best_name = (
+            item["sys_name"].split(".")[0]
+            if item["sys_name"]
+            else item["hostname"].split(".")[0]
+            if item["hostname"]
+            else f"host-{ip.replace('.', '-')}"
+        )
+        best_name = re.sub(r"[^a-zA-Z0-9._-]", "-", best_name)[:60] or f"host-{ip}"
+
+        devices.append(
+            {
+                **item,
+                **fp,
+                "suggested_name": best_name,
+            }
+        )
+
     devices.sort(key=lambda d: tuple(int(x) for x in d["address"].split(".")))
 
     return {
@@ -301,6 +312,89 @@ async def scan_subnet(
         "found_count": len(devices),
         "duration_sec": round(time.perf_counter() - t0, 2),
         "devices": devices,
+    }
+
+
+async def fingerprint_single_host(
+    address: str,
+    snmp_community: str = "public",
+    snmp_version: str = "2c",
+    snmp_port: int = 161,
+) -> dict[str, Any]:
+    """Run deep OS fingerprinting on a single IP or hostname (for the Add Host auto-detect button)."""
+    target = address.strip()
+    try:
+        resolved_ip = await asyncio.to_thread(socket.gethostbyname, target)
+    except Exception:
+        resolved_ip = target
+
+    ping_res = await run_ping_check(resolved_ip, {"count": 2, "timeout": 1.5})
+    ttl = ping_res.perfdata.get("ttl") if ping_res.perfdata else None
+
+    ports_to_check = [p for p, _ in COMMON_PORTS]
+    checks = await asyncio.gather(
+        *[_probe_tcp_port(resolved_ip, p, timeout=0.65) for p in ports_to_check]
+    )
+    open_ports = [p for p, ok in zip(ports_to_check, checks) if ok]
+
+    hostname = await asyncio.to_thread(_reverse_dns, resolved_ip)
+    sys_descr = ""
+    sys_name = ""
+    snmp_reachable = False
+
+    if snmp_community:
+        try:
+            d_resp = await snmp_get(resolved_ip, "1.3.6.1.2.1.1.1.0", snmp_community, snmp_port, snmp_version, 1.2)
+            if d_resp.get("varbinds") and d_resp["varbinds"][0]["type"] not in ("NoSuchObject", "NoSuchInstance"):
+                sys_descr = str(d_resp["varbinds"][0]["value"])
+                snmp_reachable = True
+            n_resp = await snmp_get(resolved_ip, "1.3.6.1.2.1.1.5.0", snmp_community, snmp_port, snmp_version, 1.2)
+            if n_resp.get("varbinds") and n_resp["varbinds"][0]["type"] not in ("NoSuchObject", "NoSuchInstance"):
+                sys_name = str(n_resp["varbinds"][0]["value"] or "")
+        except Exception:
+            pass
+
+    ssh_task = grab_ssh_banner(resolved_ip, 22, timeout=1.0) if 22 in open_ports else asyncio.sleep(0, result="")
+    http_task = (
+        grab_http_fingerprint(resolved_ip, open_ports, timeout=1.4)
+        if any(p in open_ports for p in (80, 443, 8080, 8006))
+        else asyncio.sleep(0, result=("", ""))
+    )
+    ssh_banner, (http_server, http_title) = await asyncio.gather(ssh_task, http_task)
+    arp_map = await asyncio.to_thread(read_arp_table)
+    mac = arp_map.get(resolved_ip, "")
+
+    fp = classify_os(
+        ip=resolved_ip,
+        ttl=ttl,
+        open_ports=open_ports,
+        sys_descr=sys_descr,
+        ssh_banner=ssh_banner,
+        http_server=http_server,
+        http_title=http_title,
+        mac_address=mac,
+    )
+    best_name = (
+        sys_name.split(".")[0]
+        if sys_name
+        else hostname.split(".")[0]
+        if hostname
+        else f"host-{resolved_ip.replace('.', '-')}"
+    )
+    best_name = re.sub(r"[^a-zA-Z0-9._-]", "-", best_name)[:60] or target
+
+    return {
+        "address": target,
+        "resolved_ip": resolved_ip,
+        "reachable": ping_res.status != "CRITICAL" or len(open_ports) > 0 or snmp_reachable,
+        "latency_ms": ping_res.metric_value,
+        "suggested_name": best_name,
+        "hostname": hostname,
+        "open_ports": open_ports,
+        "snmp_reachable": snmp_reachable,
+        "sys_name": sys_name,
+        "sys_descr": sys_descr,
+        **fp,
     }
 
 

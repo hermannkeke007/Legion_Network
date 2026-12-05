@@ -2,6 +2,7 @@ import type {
   CommentItem,
   DiscoveredDevice,
   DowntimeItem,
+  FingerprintResult,
   Host,
   HostTemplate,
   Incident,
@@ -155,6 +156,16 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ template_id: templateId }) }
     ),
   getLocalSubnets: () => request<LocalSubnet[]>('/api/discovery/local-subnets'),
+  fingerprintHost: (data: {
+    address: string;
+    snmp_community?: string;
+    snmp_version?: '1' | '2c';
+    snmp_port?: number;
+  }) =>
+    request<FingerprintResult>('/api/discovery/fingerprint', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   scanSubnet: (data: {
     target: string;
     snmp_community: string;

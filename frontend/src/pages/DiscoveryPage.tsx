@@ -402,9 +402,9 @@ export const DiscoveryPage: React.FC<DiscoveryPageProps> = ({ hosts, onImported 
                   <thead>
                     <tr className="border-b border-slate-800 bg-slate-950/70 text-[11px] uppercase text-slate-400">
                       <th className="px-3 py-2.5 w-10"></th>
-                      <th className="px-3 py-2.5">Adresse IP</th>
+                      <th className="px-3 py-2.5">Adresse IP / MAC</th>
                       <th className="px-3 py-2.5">Nom d'hôte</th>
-                      <th className="px-3 py-2.5">Latence</th>
+                      <th className="px-3 py-2.5">OS Détecté & Indices</th>
                       <th className="px-3 py-2.5">Ports & SNMP</th>
                       <th className="px-3 py-2.5">Template appliqué</th>
                       <th className="px-3 py-2.5">État</th>
@@ -423,8 +423,18 @@ export const DiscoveryPage: React.FC<DiscoveryPageProps> = ({ hosts, onImported 
                             }
                           />
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-sky-300">
-                          {d.address}
+                        <td className="whitespace-nowrap px-3 py-2.5">
+                          <div className="font-mono font-semibold text-sky-300">{d.address}</div>
+                          {d.mac_address ? (
+                            <div className="font-mono text-[10px] text-slate-400">
+                              {d.mac_address}
+                              {d.vendor ? ` • ${d.vendor}` : ''}
+                            </div>
+                          ) : (
+                            <div className="font-mono text-[10px] text-slate-500">
+                              {d.latency_ms != null ? `${d.latency_ms} ms` : 'TCP'}
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2.5">
                           <input
@@ -433,16 +443,43 @@ export const DiscoveryPage: React.FC<DiscoveryPageProps> = ({ hosts, onImported 
                             onChange={(e) =>
                               setCustomNames((prev) => ({ ...prev, [d.address]: e.target.value }))
                             }
-                            className="w-40 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 disabled:opacity-50"
+                            className="w-36 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 disabled:opacity-50"
                           />
-                          {d.sys_descr && (
-                            <div className="mt-0.5 max-w-xs truncate text-[10px] text-slate-400" title={d.sys_descr}>
-                              {d.sys_descr}
+                          {d.latency_ms != null && d.mac_address && (
+                            <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+                              Ping {d.latency_ms} ms
                             </div>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-slate-300">
-                          {d.latency_ms != null ? `${d.latency_ms} ms` : 'TCP'}
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-white">{d.os_type}</span>
+                            {d.confidence != null && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                  d.confidence >= 85
+                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                    : d.confidence >= 70
+                                    ? 'bg-amber-500/15 text-amber-400'
+                                    : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {d.confidence}%
+                              </span>
+                            )}
+                          </div>
+                          {d.evidence && d.evidence.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {d.evidence.slice(0, 3).map((ev, idx) => (
+                                <span
+                                  key={idx}
+                                  className="rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-400"
+                                >
+                                  {ev}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex flex-wrap gap-1">

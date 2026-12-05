@@ -248,3 +248,28 @@ def test_templates_discovery_and_interface_import(tmp_path: Path, monkeypatch: p
             assert if_imp.json()["created_count"] == 2
 
     asyncio.run(_run())
+
+
+def test_os_fingerprinting_classifier():
+    from app.fingerprint import classify_os, lookup_mac_vendor
+
+    assert lookup_mac_vendor("00:50:56:AA:BB:CC") == "VMware"
+    assert lookup_mac_vendor("B8:27:EB:11:22:33") == "Raspberry Pi"
+
+    win = classify_os("192.168.1.20", ttl=128, open_ports=[445, 3389], mac_address="00:50:56:12:34:56")
+    assert "Windows" in win["os_type"]
+    assert "VMware" in win["os_type"]
+    assert win["confidence"] >= 90
+    assert win["suggested_template"] == "windows_server"
+
+    ubuntu = classify_os("10.0.0.10", ttl=64, open_ports=[22], ssh_banner="SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13")
+    assert ubuntu["os_type"] == "Ubuntu Linux"
+    assert ubuntu["confidence"] >= 95
+    assert ubuntu["suggested_template"] == "linux_server"
+
+    cisco = classify_os("10.0.1.1", ttl=255, open_ports=[22], mac_address="00:1E:13:AA:BB:CC")
+    assert "Cisco" in cisco["os_type"]
+    assert cisco["suggested_template"] == "cisco_switch"
+
+    proxmox = classify_os("192.168.1.50", ttl=64, open_ports=[22, 8006], http_title="Proxmox Virtual Environment")
+    assert "Proxmox" in proxmox["os_type"]

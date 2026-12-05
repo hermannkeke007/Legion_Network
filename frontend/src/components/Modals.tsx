@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { Loader2, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
-import type { CheckType, Host, HostTemplate, SnmpPreset } from '../types';
+import type { CheckType, FingerprintResult, Host, HostTemplate, SnmpPreset } from '../types';
 
 const ModalShell: React.FC<{ title: string; onClose: () => void; children: React.ReactNode }> = ({
   title,
@@ -37,12 +37,45 @@ export const HostModal: React.FC<{
   const [isSimulated, setIsSimulated] = useState(false);
   const [templateId, setTemplateId] = useState('generic_ping');
   const [templates, setTemplates] = useState<HostTemplate[]>([]);
+  const [detecting, setDetecting] = useState(false);
+  const [fpResult, setFpResult] = useState<FingerprintResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     api.listTemplates().then(setTemplates).catch(() => {});
   }, []);
+
+  const handleAutoDetect = async () => {
+    if (!address.trim()) {
+      setError("Saisis d'abord une adresse IP ou un nom d'hôte pour lancer la détection.");
+      return;
+    }
+    setError('');
+    setDetecting(true);
+    try {
+      const res = await api.fingerprintHost({
+        address: address.trim(),
+        snmp_community: snmpCommunity,
+        snmp_version: snmpVersion,
+        snmp_port: snmpPort,
+      });
+      setFpResult(res);
+      setOsType(res.os_type);
+      setHostGroup(res.host_group);
+      setTemplateId(res.suggested_template);
+      if (!name.trim() && res.suggested_name) {
+        setName(res.suggested_name);
+      }
+      if (!alias.trim() && (res.sys_descr || res.http_title || res.vendor)) {
+        setAlias((res.sys_descr || res.http_title || `${res.os_type} (${res.vendor})`).slice(0, 140));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur lors de la détection OS');
+    } finally {
+      setDetecting(false);
+    }
+  };
 
   const selectedTemplate = templates.find((t) => t.id === templateId);
 
@@ -122,15 +155,53 @@ export const HostModal: React.FC<{
           </div>
           <div>
             <label className="mb-1 block text-slate-400">Adresse IP / FQDN *</label>
-            <input
-              required
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder="ex: 192.168.1.1 ou google.com"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 outline-none focus:border-sky-500"
-            />
+            <div className="flex gap-1.5">
+              <input
+                required
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="ex: 192.168.1.1"
+                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 outline-none focus:border-sky-500"
+              />
+              <button
+                type="button"
+                onClick={handleAutoDetect}
+                disabled={detecting || !address.trim()}
+                title="Détecter automatiquement l'OS, la MAC, les ports et le template"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-2 font-semibold text-sky-300 transition hover:bg-sky-500/25 disabled:opacity-40"
+              >
+                {detecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                <span>OS</span>
+              </button>
+            </div>
           </div>
         </div>
+        {fpResult && (
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-emerald-300">
+                Détecté : {fpResult.os_type} ({fpResult.confidence}%)
+              </span>
+              {fpResult.mac_address && (
+                <span className="font-mono text-slate-300">
+                  {fpResult.mac_address} {fpResult.vendor ? `• ${fpResult.vendor}` : ''}
+                </span>
+              )}
+            </div>
+            {fpResult.evidence.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {fpResult.evidence.map((ev, i) => (
+                  <span
+                    key={i}
+                    className="rounded border border-slate-700 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+                  >
+                    {ev}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <div>
           <label className="mb-1 block text-slate-400">Alias / Description</label>
           <input
