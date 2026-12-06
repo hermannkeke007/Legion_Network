@@ -397,6 +397,7 @@ export interface TopologyNode {
   status: HostStatus;
   effective_status: string;
   latency_ms: number | null;
+  ssh_credential_id?: number | null;
   x: number;
   y: number;
   icon: 'router' | 'switch' | 'firewall' | 'server' | 'cloud' | 'wifi';

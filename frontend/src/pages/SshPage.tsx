@@ -15,6 +15,7 @@ import type { Host, SshCredential } from '../types';
 interface SshPageProps {
   hosts: Host[];
   initialHostAddress?: string;
+  autoConnectSeq?: number;
 }
 
 const CISCO_QUICK_CMDS = [
@@ -34,11 +35,16 @@ const LINUX_QUICK_CMDS = [
   { label: 'free -h', cmd: 'free -h\r' },
 ];
 
-export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) => {
+export const SshPage: React.FC<SshPageProps> = ({
+  hosts,
+  initialHostAddress,
+  autoConnectSeq = 0,
+}) => {
   const [host, setHost] = useState(initialHostAddress || hosts[0]?.address || '');
   const [port, setPort] = useState(22);
   const [credentialId, setCredentialId] = useState<number>(0);
   const [credentials, setCredentials] = useState<SshCredential[]>([]);
+  const [credsLoaded, setCredsLoaded] = useState(false);
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [legacyCisco, setLegacyCisco] = useState(true);
@@ -46,6 +52,7 @@ export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) =
   const [statusMsg, setStatusMsg] = useState('Prêt — entre l’IP du routeur/serveur et tes identifiants SSH.');
   const [puttyAvailable, setPuttyAvailable] = useState(false);
   const [cmdSet, setCmdSet] = useState<'cisco' | 'linux'>('cisco');
+  const lastAutoConnectSeqRef = useRef<number>(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
@@ -70,7 +77,13 @@ export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) =
 
   useEffect(() => {
     api.getSshClients().then((c) => setPuttyAvailable(c.putty_available)).catch(() => {});
-    api.listSshCredentials().then(setCredentials).catch(() => {});
+    api
+      .listSshCredentials()
+      .then((list) => {
+        setCredentials(list);
+        setCredsLoaded(true);
+      })
+      .catch(() => setCredsLoaded(true));
   }, []);
 
   // Initialize xterm.js once
@@ -153,9 +166,14 @@ export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) =
     setStatusMsg('Session SSH déconnectée.');
   };
 
-  const connect = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!host.trim() || !username.trim()) return;
+  const startConnection = (params: {
+    targetHost: string;
+    targetPort: number;
+    targetCredId: number;
+    targetUser: string;
+    targetPass: string;
+  }) => {
+    if (!params.targetHost.trim() || !params.targetUser.trim()) return;
     disconnect();
 
     const term = termRef.current;
@@ -163,8 +181,10 @@ export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) =
     if (fit) fit.fit();
 
     setStatus('connecting');
-    setStatusMsg(`Connexion SSH à ${username}@${host}:${port}...`);
-    term?.writeln(`\x1b[36m>>> Connexion SSH à ${username}@${host}:${port}...\x1b[0m`);
+    setStatusMsg(`Connexion SSH à ${params.targetUser}@${params.targetHost}:${params.targetPort}...`);
+    term?.writeln(
+      `\x1b[36m>>> Connexion SSH à ${params.targetUser}@${params.targetHost}:${params.targetPort}...\x1b[0m`
+    );
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/ssh`);
@@ -174,11 +194,11 @@ export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) =
       ws.send(
         JSON.stringify({
           type: 'connect',
-          host: host.trim(),
-          port: Number(port),
-          credential_id: credentialId || null,
-          username: username.trim(),
-          password,
+          host: params.targetHost.trim(),
+          port: Number(params.targetPort),
+          credential_id: params.targetCredId || null,
+          username: params.targetUser.trim(),
+          password: params.targetPass,
           legacy_cisco: legacyCisco,
           cols: term?.cols || 110,
           rows: term?.rows || 32,
@@ -194,7 +214,9 @@ export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) =
         } else if (msg.type === 'connected') {
           setStatus('connected');
           setStatusMsg(`Connecté à ${msg.username}@${msg.host}:${msg.port}`);
-          term?.writeln(`\x1b[32m✔ Session établie (${msg.username}@${msg.host}:${msg.port})\x1b[0m\r\n`);
+          term?.writeln(
+            `\x1b[32m✔ Session établie (${msg.username}@${msg.host}:${msg.port})\x1b[0m\r\n`
+          );
           term?.focus();
         } else if (msg.type === 'error') {
           setStatus('error');
@@ -214,6 +236,52 @@ export const SshPage: React.FC<SshPageProps> = ({ hosts, initialHostAddress }) =
       setStatus((prev) => (prev === 'error' ? 'error' : 'idle'));
       wsRef.current = null;
     };
+  };
+
+  // Auto-connect when arriving from a Topology double-click if the host has a saved SSH credential!
+  useEffect(() => {
+    if (
+      !autoConnectSeq ||
+      autoConnectSeq === lastAutoConnectSeqRef.current ||
+      !credsLoaded ||
+      !initialHostAddress
+    ) {
+      return;
+    }
+    const matchedHost = hosts.find((h) => h.address === initialHostAddress);
+    if (matchedHost?.ssh_credential_id) {
+      const cred = credentials.find((c) => c.id === matchedHost.ssh_credential_id);
+      if (cred) {
+        lastAutoConnectSeqRef.current = autoConnectSeq;
+        setHost(initialHostAddress);
+        setCredentialId(cred.id);
+        setUsername(cred.username);
+        setPort(cred.port);
+        setPassword('');
+        const t = setTimeout(() => {
+          startConnection({
+            targetHost: initialHostAddress,
+            targetPort: cred.port,
+            targetCredId: cred.id,
+            targetUser: cred.username,
+            targetPass: '',
+          });
+        }, 120);
+        return () => clearTimeout(t);
+      }
+    }
+    lastAutoConnectSeqRef.current = autoConnectSeq;
+  }, [autoConnectSeq, credsLoaded, initialHostAddress, hosts, credentials]);
+
+  const connect = (e: React.FormEvent) => {
+    e.preventDefault();
+    startConnection({
+      targetHost: host,
+      targetPort: port,
+      targetCredId: credentialId,
+      targetUser: username,
+      targetPass: password,
+    });
   };
 
   const sendQuickCmd = (cmd: string) => {

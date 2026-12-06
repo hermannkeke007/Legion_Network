@@ -62,6 +62,7 @@ export default function App() {
 
   const [selectedServiceId, setSelectedServiceId] = useState<number | null>(null);
   const [sshTargetAddress, setSshTargetAddress] = useState<string>('');
+  const [sshAutoConnectSeq, setSshAutoConnectSeq] = useState<number>(0);
   const [showHostModal, setShowHostModal] = useState(false);
   const [showServiceModal, setShowServiceModal] = useState<{ open: boolean; hostId?: number }>({
     open: false,
@@ -326,6 +327,7 @@ export default function App() {
               onOpenAddServiceForHost={(hostId) => setShowServiceModal({ open: true, hostId })}
               onOpenSsh={(addr) => {
                 setSshTargetAddress(addr);
+                setSshAutoConnectSeq((n) => n + 1);
                 setTab('ssh');
               }}
               onRefresh={refreshAll}
@@ -334,8 +336,9 @@ export default function App() {
 
           {tab === 'topology' && (
             <TopologyPage
-              onOpenSsh={(addr) => {
+              onOpenSsh={(addr, autoConnect) => {
                 setSshTargetAddress(addr);
+                if (autoConnect) setSshAutoConnectSeq((n) => n + 1);
                 setTab('ssh');
               }}
               onRefreshGlobal={refreshAll}
@@ -351,7 +354,11 @@ export default function App() {
           )}
 
           {tab === 'ssh' && (
-            <SshPage hosts={hosts} initialHostAddress={sshTargetAddress} />
+            <SshPage
+              hosts={hosts}
+              initialHostAddress={sshTargetAddress}
+              autoConnectSeq={sshAutoConnectSeq}
+            />
           )}
 
           {tab === 'automation' && <AutomationPage hosts={hosts} />}

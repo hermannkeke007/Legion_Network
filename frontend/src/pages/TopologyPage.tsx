@@ -15,10 +15,11 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { TopologyData, TopologyLink, TopologyNode } from '../types';
+import { SshPopupWindow, type SshPopupSession } from '../components/SshPopupWindow';
 import { StatusBadge } from '../components/StatusBadge';
 
 interface TopologyPageProps {
-  onOpenSsh: (address: string) => void;
+  onOpenSsh: (address: string, autoConnect?: boolean) => void;
   onRefreshGlobal: () => void;
 }
 
@@ -219,6 +220,30 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
   const [preselectedSourcePort, setPreselectedSourcePort] = useState<string>('');
   const [dragging, setDragging] = useState<{ key: string; dx: number; dy: number } | null>(null);
   const [checkingId, setCheckingId] = useState<number | null>(null);
+
+  // Floating SSH Pop-up Windows (multi-router EVE-NG style!)
+  const [sshPopups, setSshPopups] = useState<SshPopupSession[]>([]);
+  const [topPopupKey, setTopPopupKey] = useState<string>('');
+
+  const openSshPopup = (node: TopologyNode) => {
+    if (node.kind !== 'host') return;
+    const key = `${node.id}-${node.address}`;
+    setSshPopups((prev) => {
+      if (prev.some((p) => p.key === key)) return prev;
+      return [
+        ...prev,
+        {
+          key,
+          hostId: node.id,
+          name: node.name,
+          address: node.address,
+          sshCredentialId: node.ssh_credential_id,
+          offsetIdx: prev.length,
+        },
+      ];
+    });
+    setTopPopupKey(key);
+  };
 
   // Port-to-Port Connection Modal state
   const [pendingLink, setPendingLink] = useState<{
@@ -570,119 +595,259 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
               </defs>
               <rect width="1120" height="620" fill="url(#topo-grid)" />
 
-              {/* Links */}
-              {data.links.map((lnk) => {
-                const s = nodeMap.get(lnk.source_key);
-                const t = nodeMap.get(lnk.target_key);
-                if (!s || !t) return null;
-                const color = STATUS_COLOR[lnk.status] || '#64748b';
-                const mx = (s.x + t.x) / 2;
-                const my = (s.y + t.y) / 2;
-                const displayLbl =
-                  lnk.label ||
-                  (lnk.source_port || lnk.target_port
-                    ? `${lnk.source_port || '?'} ↔ ${lnk.target_port || '?'}`
-                    : '');
-                return (
-                  <g key={lnk.id}>
-                    <line
-                      x1={s.x}
-                      y1={s.y}
-                      x2={t.x}
-                      y2={t.y}
-                      stroke={color}
-                      strokeWidth="3"
-                      strokeOpacity="0.85"
-                      strokeDasharray={
-                        lnk.status === 'DOWN'
-                          ? '6 4'
-                          : lnk.status === 'UNMANAGED'
-                          ? '4 4'
-                          : undefined
-                      }
-                    />
-                    {(displayLbl || lnk.bandwidth) && (
-                      <g transform={`translate(${mx}, ${my})`}>
-                        <rect
-                          x="-70"
-                          y="-11"
-                          width="140"
-                          height="20"
-                          rx="5"
-                          fill="#0f172a"
-                          stroke={color}
-                          strokeWidth="1"
-                          opacity="0.95"
-                        />
-                        <text
-                          y="3"
-                          textAnchor="middle"
-                          className="fill-slate-200 font-mono text-[9px]"
-                        >
-                          {[displayLbl, lnk.bandwidth].filter(Boolean).join(' • ').slice(0, 26)}
-                        </text>
-                      </g>
-                    )}
-                  </g>
-                );
-              })}
+              {/* 1. Link Wires (drawn underneath nodes) */}
+              {(() => {
+                const pairTotals = new Map<string, number>();
+                const pairSeen = new Map<string, number>();
+                data.links.forEach((l) => {
+                  const pk = [l.source_key, l.target_key].sort().join('|');
+                  pairTotals.set(pk, (pairTotals.get(pk) || 0) + 1);
+                });
 
-              {/* Nodes */}
-              {data.nodes.map((node) => {
-                const color = STATUS_COLOR[node.effective_status] || '#64748b';
-                const isSelected = selectedKey === node.node_key || linkSourceKey === node.node_key;
-                const isCustom = node.kind === 'custom';
-                return (
-                  <g
-                    key={node.node_key}
-                    transform={`translate(${node.x}, ${node.y})`}
-                    onMouseDown={(e) => handleNodeMouseDown(e, node)}
-                    onClick={(e) => e.stopPropagation()}
-                    className="cursor-grab active:cursor-grabbing"
-                  >
-                    {isSelected && (
-                      <circle
-                        r="36"
-                        fill={color}
-                        fillOpacity="0.18"
-                        stroke="#38bdf8"
-                        strokeWidth="1.5"
-                        strokeDasharray="4 3"
+                const computedLinks = data.links
+                  .map((lnk) => {
+                    const s = nodeMap.get(lnk.source_key);
+                    const t = nodeMap.get(lnk.target_key);
+                    if (!s || !t) return null;
+
+                    const pk = [lnk.source_key, lnk.target_key].sort().join('|');
+                    const totalOnPair = pairTotals.get(pk) || 1;
+                    const idxOnPair = pairSeen.get(pk) || 0;
+                    pairSeen.set(pk, idxOnPair + 1);
+
+                    const dx = t.x - s.x;
+                    const dy = t.y - s.y;
+                    const dist = Math.hypot(dx, dy) || 1;
+                    const ux = dx / dist;
+                    const uy = dy / dist;
+                    const px = -uy;
+                    const py = ux;
+                    const offset = totalOnPair > 1 ? (idxOnPair - (totalOnPair - 1) / 2) * 18 : 0;
+
+                    const sx = s.x + px * offset;
+                    const sy = s.y + py * offset;
+                    const tx = t.x + px * offset;
+                    const ty = t.y + py * offset;
+
+                    let srcPort = (lnk.source_port || '').trim();
+                    let dstPort = (lnk.target_port || '').trim();
+                    if (!srcPort && !dstPort && lnk.label) {
+                      if (lnk.label.includes('↔')) {
+                        const parts = lnk.label.split('↔');
+                        srcPort = (parts[0] || '').trim();
+                        dstPort = (parts[1] || '').trim();
+                      } else if (lnk.label.includes('<->')) {
+                        const parts = lnk.label.split('<->');
+                        srcPort = (parts[0] || '').trim();
+                        dstPort = (parts[1] || '').trim();
+                      } else {
+                        srcPort = lnk.label.trim();
+                      }
+                    }
+
+                    // Direction-aware clearance so port badges clear the bottom name plate (y=+24..+58)!
+                    const clearanceForDir = (vx: number, vy: number): number => {
+                      if (vy > 0.25) {
+                        // Exiting downward through the name plate: push past y=+68
+                        const byY = 72 / Math.max(vy, 0.35);
+                        const byX = Math.abs(vx) > 0.1 ? 82 / Math.abs(vx) : 999;
+                        return Math.min(Math.min(byY, byX), dist * 0.36);
+                      }
+                      if (vy < -0.3) {
+                        return Math.min(46, dist * 0.3);
+                      }
+                      return Math.min(58, dist * 0.3);
+                    };
+
+                    const srcDist = clearanceForDir(ux, uy);
+                    const dstDist = clearanceForDir(-ux, -uy);
+
+                    return {
+                      lnk,
+                      color: STATUS_COLOR[lnk.status] || '#64748b',
+                      sx,
+                      sy,
+                      tx,
+                      ty,
+                      dist,
+                      srcPort,
+                      dstPort,
+                      spx: sx + ux * srcDist,
+                      spy: sy + uy * srcDist,
+                      tpx: tx - ux * dstDist,
+                      tpy: ty - uy * dstDist,
+                      mx: (sx + tx) / 2,
+                      my: (sy + ty) / 2,
+                    };
+                  })
+                  .filter((x): x is NonNullable<typeof x> => x !== null);
+
+                const renderPortPill = (
+                  x: number,
+                  y: number,
+                  text: string,
+                  color: string,
+                  keySuffix: string
+                ) => {
+                  if (!text) return null;
+                  const short = text.slice(0, 10);
+                  const w = Math.max(38, short.length * 6.2 + 12);
+                  const isSfp = short.toUpperCase().includes('SFP');
+                  return (
+                    <g key={keySuffix} transform={`translate(${x}, ${y})`} className="pointer-events-none">
+                      <rect
+                        x={-w / 2}
+                        y="-9"
+                        width={w}
+                        height="17"
+                        rx="4"
+                        fill="#0b1222"
+                        stroke={isSfp ? '#f59e0b' : color}
+                        strokeWidth="1.25"
                       />
-                    )}
-                    <CiscoDeviceSvg
-                      type={node.icon}
-                      statusColor={color}
-                      isCustom={isCustom}
-                    />
-                    <rect
-                      x="-68"
-                      y="24"
-                      width="136"
-                      height="32"
-                      rx="6"
-                      fill="#0f172a"
-                      fillOpacity="0.92"
-                      stroke={isSelected ? '#38bdf8' : isCustom ? '#0284c7' : '#1e293b'}
-                      strokeWidth="1"
-                    />
-                    <text
-                      y="37"
-                      textAnchor="middle"
-                      className="fill-slate-100 text-[11px] font-bold"
-                    >
-                      {node.name.slice(0, 19)}
-                    </text>
-                    <text
-                      y="50"
-                      textAnchor="middle"
-                      className={isCustom ? 'fill-sky-400 font-mono text-[9px]' : 'fill-slate-400 font-mono text-[9.5px]'}
-                    >
-                      {node.address.slice(0, 22)}
-                    </text>
-                  </g>
+                      <text
+                        y="3"
+                        textAnchor="middle"
+                        className={
+                          isSfp
+                            ? 'fill-amber-300 font-mono text-[9px] font-bold'
+                            : 'fill-slate-100 font-mono text-[9px] font-bold'
+                        }
+                      >
+                        {short}
+                      </text>
+                    </g>
+                  );
+                };
+
+                return (
+                  <>
+                    {/* Layer 1: Link cables */}
+                    {computedLinks.map((c) => (
+                      <line
+                        key={`wire-${c.lnk.id}`}
+                        x1={c.sx}
+                        y1={c.sy}
+                        x2={c.tx}
+                        y2={c.ty}
+                        stroke={c.color}
+                        strokeWidth="2.8"
+                        strokeOpacity="0.9"
+                        strokeDasharray={
+                          c.lnk.status === 'DOWN'
+                            ? '6 4'
+                            : c.lnk.status === 'UNMANAGED'
+                            ? '4 4'
+                            : undefined
+                        }
+                      />
+                    ))}
+
+                    {/* Layer 2: Device Nodes */}
+                    {data.nodes.map((node) => {
+                      const color = STATUS_COLOR[node.effective_status] || '#64748b';
+                      const isSelected = selectedKey === node.node_key || linkSourceKey === node.node_key;
+                      const isCustom = node.kind === 'custom';
+                      return (
+                        <g
+                          key={node.node_key}
+                          transform={`translate(${node.x}, ${node.y})`}
+                          onMouseDown={(e) => handleNodeMouseDown(e, node)}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setDragging(null);
+                            if (node.kind === 'host') {
+                              openSshPopup(node);
+                            }
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          className="cursor-grab active:cursor-grabbing"
+                        >
+                          <title>
+                            {node.kind === 'host'
+                              ? `${node.name} (${node.address}) — Double-clic pour ouvrir la pop-up SSH`
+                              : `${node.name} (Non supervisé L2)`}
+                          </title>
+                          {isSelected && (
+                            <circle
+                              r="36"
+                              fill={color}
+                              fillOpacity="0.18"
+                              stroke="#38bdf8"
+                              strokeWidth="1.5"
+                              strokeDasharray="4 3"
+                            />
+                          )}
+                          <CiscoDeviceSvg
+                            type={node.icon}
+                            statusColor={color}
+                            isCustom={isCustom}
+                          />
+                          <rect
+                            x="-68"
+                            y="24"
+                            width="136"
+                            height="32"
+                            rx="6"
+                            fill="#0f172a"
+                            fillOpacity="0.92"
+                            stroke={isSelected ? '#38bdf8' : isCustom ? '#0284c7' : '#1e293b'}
+                            strokeWidth="1"
+                          />
+                          <text
+                            y="37"
+                            textAnchor="middle"
+                            className="fill-slate-100 text-[11px] font-bold"
+                          >
+                            {node.name.slice(0, 19)}
+                          </text>
+                          <text
+                            y="50"
+                            textAnchor="middle"
+                            className={
+                              isCustom
+                                ? 'fill-sky-400 font-mono text-[9px]'
+                                : 'fill-slate-400 font-mono text-[9.5px]'
+                            }
+                          >
+                            {node.address.slice(0, 22)}
+                          </text>
+                        </g>
+                      );
+                    })}
+
+                    {/* Layer 3 (TOP): Port Badges & Bandwidth tags — NEVER hidden behind nodes! */}
+                    {computedLinks.map((c) => (
+                      <g key={`lbls-${c.lnk.id}`}>
+                        {renderPortPill(c.spx, c.spy, c.srcPort, c.color, `sp-${c.lnk.id}`)}
+                        {renderPortPill(c.tpx, c.tpy, c.dstPort, c.color, `tp-${c.lnk.id}`)}
+                        {c.lnk.bandwidth && c.dist > 180 && (
+                          <g transform={`translate(${c.mx}, ${c.my})`} className="pointer-events-none">
+                            <rect
+                              x="-30"
+                              y="-8"
+                              width="60"
+                              height="15"
+                              rx="4"
+                              fill="#020617"
+                              fillOpacity="0.88"
+                              stroke="#1e293b"
+                              strokeWidth="0.9"
+                            />
+                            <text
+                              y="2.5"
+                              textAnchor="middle"
+                              className="fill-slate-400 font-mono text-[8px]"
+                            >
+                              {c.lnk.bandwidth.slice(0, 11)}
+                            </text>
+                          </g>
+                        )}
+                      </g>
+                    ))}
+                  </>
                 );
-              })}
+              })()}
             </svg>
           )}
         </div>
@@ -736,10 +901,10 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
               {selectedNode.kind === 'host' ? (
                 <div className="grid grid-cols-2 gap-2">
                   <button
-                    onClick={() => onOpenSsh(selectedNode.address)}
+                    onClick={() => openSshPopup(selectedNode)}
                     className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-500"
                   >
-                    <Terminal className="h-3.5 w-3.5" /> SSH
+                    <Terminal className="h-3.5 w-3.5" /> SSH Pop-up
                   </button>
                   <button
                     disabled={checkingId === selectedNode.id}
@@ -943,6 +1108,21 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
           )}
         </div>
       </div>
+
+      {/* Floating Draggable SSH Pop-up Windows (multi-router EVE-NG style) */}
+      {sshPopups.map((sess, idx) => (
+        <SshPopupWindow
+          key={sess.key}
+          session={sess}
+          zIndex={topPopupKey === sess.key ? 60 : 50 + idx}
+          onFocus={() => setTopPopupKey(sess.key)}
+          onClose={() => setSshPopups((prev) => prev.filter((p) => p.key !== sess.key))}
+          onCredentialSaved={() => {
+            load();
+            onRefreshGlobal();
+          }}
+        />
+      ))}
 
       {/* Port-to-Port Connection Picker Modal */}
       {pendingLink && (
