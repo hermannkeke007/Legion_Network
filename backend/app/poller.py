@@ -413,11 +413,25 @@ class PollerEngine:
             ping_svc = next((s for s in svcs if s["check_type"] == "ping"), None)
             statuses = [s["status"] for s in svcs]
 
-            if ping_svc and ping_svc["status"] == "CRITICAL":
+            # A host is only DOWN if Ping actually failed (100% loss / timeout / no RTA),
+            # NOT when it replies with 0% packet loss at elevated VPN/WAN latency!
+            ping_out_low = (ping_svc["output"] or "").lower() if ping_svc else ""
+            ping_unreachable = (
+                ping_svc is not None
+                and ping_svc["status"] == "CRITICAL"
+                and (
+                    ping_svc["metric_value"] is None
+                    or "100%" in ping_out_low
+                    or "unreachable" in ping_out_low
+                    or "timed out" in ping_out_low
+                )
+            )
+
+            if ping_unreachable:
                 new_status = "DOWN"
                 output = ping_svc["output"]
                 latency = None
-            elif all(st == "CRITICAL" for st in statuses):
+            elif ping_svc is None and all(st == "CRITICAL" for st in statuses):
                 new_status = "DOWN"
                 output = svcs[0]["output"]
                 latency = None
