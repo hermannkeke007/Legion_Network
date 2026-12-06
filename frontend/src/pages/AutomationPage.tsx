@@ -759,7 +759,7 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
                         </div>
                       )}
                       {r.output && (
-                        <pre className="max-h-64 overflow-auto bg-[#020617] p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+                        <pre className="max-h-64 overflow-auto bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-200">
                           {r.output}
                         </pre>
                       )}

@@ -69,6 +69,11 @@ export const api = {
       `/api/hosts/${hostId}/ssh-credentials`,
       { method: 'POST', body: JSON.stringify(data) }
     ),
+  deleteHostSshCredentials: (hostId: number) =>
+    request<{ deleted: boolean; host_id: number; erased_vault_profile: boolean }>(
+      `/api/hosts/${hostId}/ssh-credentials`,
+      { method: 'DELETE' }
+    ),
 
   // Services
   listServices: (params?: {

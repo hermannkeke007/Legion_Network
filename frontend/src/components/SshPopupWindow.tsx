@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Maximize2,
   Minimize2,
+  Minus,
   Plug,
   PlugZap,
   Terminal as TerminalIcon,
@@ -50,8 +51,17 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
     x: Math.max(40, 140 + (session.offsetIdx % 5) * 36),
     y: Math.max(40, 75 + (session.offsetIdx % 5) * 30),
   });
+  const [size, setSize] = useState({ width: 740, height: 470 });
   const [maximized, setMaximized] = useState(false);
+  const [minimized, setMinimized] = useState(false);
   const [dragging, setDragging] = useState<{ dx: number; dy: number } | null>(null);
+  const [resizing, setResizing] = useState<{
+    mode: 'e' | 's' | 'se';
+    startX: number;
+    startY: number;
+    startW: number;
+    startH: number;
+  } | null>(null);
 
   const [credentials, setCredentials] = useState<SshCredential[]>([]);
   const [credentialId, setCredentialId] = useState<number>(session.sshCredentialId || 0);
@@ -218,27 +228,30 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
     };
   }, []);
 
-  // Re-fit terminal when maximized/restored
-  useEffect(() => {
-    const t = setTimeout(() => {
-      try {
-        fitRef.current?.fit();
-        const ws = wsRef.current;
-        if (ws && ws.readyState === WebSocket.OPEN && termRef.current) {
-          ws.send(
-            JSON.stringify({
-              type: 'resize',
-              cols: termRef.current.cols,
-              rows: termRef.current.rows,
-            })
-          );
-        }
-      } catch {
-        // ignore
+  // Re-fit terminal whenever maximized, restored, un-minimized, or resized
+  const syncTerminalSize = () => {
+    try {
+      fitRef.current?.fit();
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && termRef.current) {
+        ws.send(
+          JSON.stringify({
+            type: 'resize',
+            cols: termRef.current.cols,
+            rows: termRef.current.rows,
+          })
+        );
       }
-    }, 60);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (minimized) return;
+    const t = setTimeout(syncTerminalSize, 50);
     return () => clearTimeout(t);
-  }, [maximized]);
+  }, [maximized, minimized, size.width, size.height]);
 
   // Global mouse move/up for smooth dragging
   useEffect(() => {
@@ -246,7 +259,7 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
     const onMove = (e: MouseEvent) => {
       setPos({
         x: Math.max(8, Math.min(window.innerWidth - 260, e.clientX - dragging.dx)),
-        y: Math.max(8, Math.min(window.innerHeight - 120, e.clientY - dragging.dy)),
+        y: Math.max(8, Math.min(window.innerHeight - 60, e.clientY - dragging.dy)),
       });
     };
     const onUp = () => setDragging(null);
@@ -257,6 +270,35 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
       window.removeEventListener('mouseup', onUp);
     };
   }, [dragging]);
+
+  // Global mouse move/up for flexible edge/corner resizing
+  useEffect(() => {
+    if (!resizing) return;
+    const onMove = (e: MouseEvent) => {
+      const dx = e.clientX - resizing.startX;
+      const dy = e.clientY - resizing.startY;
+      setSize((prev) => ({
+        width:
+          resizing.mode === 'e' || resizing.mode === 'se'
+            ? Math.max(360, Math.min(window.innerWidth - pos.x - 12, resizing.startW + dx))
+            : prev.width,
+        height:
+          resizing.mode === 's' || resizing.mode === 'se'
+            ? Math.max(240, Math.min(window.innerHeight - pos.y - 12, resizing.startH + dy))
+            : prev.height,
+      }));
+    };
+    const onUp = () => {
+      setResizing(null);
+      setTimeout(syncTerminalSize, 30);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [resizing, pos.x, pos.y]);
 
   const handleManualConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -296,21 +338,43 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
     <div
       onMouseDown={onFocus}
       style={
-        maximized
+        minimized
+          ? {
+              zIndex,
+              position: 'fixed',
+              left: pos.x,
+              top: pos.y,
+              width: 300,
+              maxWidth: 'calc(100vw - 24px)',
+            }
+          : maximized
           ? { zIndex, position: 'fixed', inset: '18px' }
-          : { zIndex, position: 'fixed', left: pos.x, top: pos.y, width: 740, maxWidth: 'calc(100vw - 24px)' }
+          : {
+              zIndex,
+              position: 'fixed',
+              left: pos.x,
+              top: pos.y,
+              width: size.width,
+              height: size.height,
+              maxWidth: 'calc(100vw - 16px)',
+              maxHeight: 'calc(100vh - 16px)',
+            }
       }
       className="flex flex-col overflow-hidden rounded-xl border border-sky-500/40 bg-slate-900 shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
     >
-      {/* Draggable Title Bar */}
+      {/* Draggable Title Bar (double-click restores when minimized) */}
       <div
         onMouseDown={(e) => {
           if (maximized) return;
           setDragging({ dx: e.clientX - pos.x, dy: e.clientY - pos.y });
         }}
-        className="flex cursor-move select-none items-center justify-between gap-2 border-b border-slate-800 bg-slate-950 px-3.5 py-2 text-xs"
+        onDoubleClick={() => {
+          if (minimized) setMinimized(false);
+          else setMaximized((v) => !v);
+        }}
+        className="flex shrink-0 cursor-move select-none items-center justify-between gap-2 border-b border-slate-800 bg-slate-950 px-3.5 py-2 text-xs"
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${
               status === 'connected'
@@ -325,29 +389,51 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
           <TerminalIcon className="h-3.5 w-3.5 shrink-0 text-sky-400" />
           <span className="truncate font-bold text-white">{session.name}</span>
           <span className="font-mono text-[11px] text-slate-400">({session.address})</span>
-          <span className="hidden truncate text-[10px] text-slate-500 sm:inline">— {statusMsg}</span>
+          {!minimized && (
+            <span className="hidden truncate text-[10px] text-slate-500 sm:inline">— {statusMsg}</span>
+          )}
         </div>
 
         <div className="flex items-center gap-1" onMouseDown={(e) => e.stopPropagation()}>
+          {!minimized && (
+            <button
+              type="button"
+              title="Ouvrir dans PuTTY"
+              onClick={() =>
+                api.launchExternalSsh({
+                  host: session.address,
+                  port,
+                  username,
+                  client: 'putty',
+                })
+              }
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-sky-300"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
-            title="Ouvrir dans PuTTY"
-            onClick={() =>
-              api.launchExternalSsh({
-                host: session.address,
-                port,
-                username,
-                client: 'putty',
-              })
-            }
-            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-sky-300"
+            title={minimized ? 'Rouvrir la fenêtre' : 'Réduire (garde la session ouverte)'}
+            onClick={() => {
+              if (minimized) {
+                setMinimized(false);
+              } else {
+                setMaximized(false);
+                setMinimized(true);
+              }
+            }}
+            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-amber-300"
           >
-            <ExternalLink className="h-3.5 w-3.5" />
+            <Minus className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            title={maximized ? 'Restaurer' : 'Agrandir'}
-            onClick={() => setMaximized((v) => !v)}
+            title={maximized ? 'Restaurer' : 'Agrandir plein écran'}
+            onClick={() => {
+              setMinimized(false);
+              setMaximized((v) => !v);
+            }}
             className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
           >
             {maximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
@@ -366,107 +452,177 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
         </div>
       </div>
 
-      {/* Compact Auth Bar (shown when not yet connected) */}
-      {status !== 'connected' && (
-        <form
-          onSubmit={handleManualConnect}
-          className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 text-[11px]"
-        >
-          {credentials.length > 0 && (
-            <select
-              value={credentialId}
-              onChange={(e) => {
-                const id = Number(e.target.value);
-                setCredentialId(id);
-                const found = credentials.find((c) => c.id === id);
-                if (found) {
-                  setUsername(found.username);
-                  setPort(found.port);
-                  setPassword('');
-                }
-              }}
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-emerald-300 outline-none"
-            >
-              <option value={0}>Saisie manuelle</option>
-              {credentials.map((c) => (
-                <option key={c.id} value={c.id}>
-                  🔒 {c.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <input
-            required
-            disabled={credentialId !== 0}
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder="User"
-            className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100 disabled:opacity-60"
-          />
-          <input
-            type="password"
-            disabled={credentialId !== 0}
-            value={credentialId ? '••••••••' : password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Mot de passe"
-            className="w-32 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100 disabled:opacity-60"
-          />
-          <input
-            type="number"
-            value={port}
-            onChange={(e) => setPort(Number(e.target.value))}
-            className="w-14 rounded border border-slate-700 bg-slate-950 px-1.5 py-1 font-mono text-slate-100"
-          />
-          {credentialId === 0 && (
-            <label className="flex items-center gap-1 text-[10px] text-slate-400">
-              <input
-                type="checkbox"
-                checked={savePassword}
-                onChange={(e) => setSavePassword(e.target.checked)}
-              />
-              Mémoriser
-            </label>
-          )}
-          <button
-            type="submit"
-            disabled={status === 'connecting'}
-            className="ml-auto inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+      {/* Body kept mounted (hidden when minimized so the SSH session & terminal buffer stay alive!) */}
+      <div className={minimized ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+        {/* Compact Auth Bar (shown when not yet connected) */}
+        {status !== 'connected' && (
+          <form
+            onSubmit={handleManualConnect}
+            className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 text-[11px]"
           >
-            <Plug className="h-3 w-3" /> {status === 'connecting' ? '...' : 'Connecter'}
-          </button>
-        </form>
-      )}
-
-      {/* Quick Cisco Commands Bar when connected */}
-      {status === 'connected' && (
-        <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 bg-slate-950/80 px-3 py-1.5 text-[10px]">
-          <div className="flex flex-wrap gap-1">
-            {QUICK_CMDS.map((q) => (
-              <button
-                key={q.label}
-                type="button"
-                onClick={() => sendCmd(q.cmd)}
-                className="rounded border border-slate-800 bg-slate-900 px-2 py-0.5 font-mono text-sky-300 hover:border-sky-500/50"
+            {credentials.length > 0 && (
+              <select
+                value={credentialId}
+                onChange={(e) => {
+                  const id = Number(e.target.value);
+                  setCredentialId(id);
+                  const found = credentials.find((c) => c.id === id);
+                  if (found) {
+                    setUsername(found.username);
+                    setPort(found.port);
+                    setPassword('');
+                  }
+                }}
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-emerald-300 outline-none"
               >
-                {q.label}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={disconnect}
-            className="inline-flex items-center gap-1 rounded bg-rose-600/20 px-2 py-0.5 font-semibold text-rose-400 hover:bg-rose-600/30"
-          >
-            <PlugZap className="h-3 w-3" /> Déconnecter
-          </button>
-        </div>
-      )}
+                <option value={0}>Saisie manuelle</option>
+                {credentials.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    🔒 {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
 
-      {/* Interactive xterm.js viewport */}
-      <div className={`w-full bg-[#020617] p-2 ${maximized ? 'flex-1' : 'h-[370px]'}`}>
-        <div ref={containerRef} className="h-full w-full" />
+            <input
+              required
+              disabled={credentialId !== 0}
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="User"
+              className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100 disabled:opacity-60"
+            />
+            <input
+              type="password"
+              disabled={credentialId !== 0}
+              value={credentialId ? '••••••••' : password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Mot de passe"
+              className="w-32 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100 disabled:opacity-60"
+            />
+            <input
+              type="number"
+              value={port}
+              onChange={(e) => setPort(Number(e.target.value))}
+              className="w-14 rounded border border-slate-700 bg-slate-950 px-1.5 py-1 font-mono text-slate-100"
+            />
+            {credentialId === 0 && (
+              <label className="flex items-center gap-1 text-[10px] text-slate-400">
+                <input
+                  type="checkbox"
+                  checked={savePassword}
+                  onChange={(e) => setSavePassword(e.target.checked)}
+                />
+                Mémoriser
+              </label>
+            )}
+            {credentialId !== 0 && (
+              <button
+                type="button"
+                title="Supprimer le mot de passe SSH mémorisé pour cet équipement"
+                onClick={async () => {
+                  await api.deleteHostSshCredentials(session.hostId);
+                  setCredentialId(0);
+                  setPassword('');
+                  setStatusMsg('Mot de passe supprimé — saisis les nouveaux identifiants.');
+                  onCredentialSaved?.();
+                  api.listSshCredentials().then(setCredentials).catch(() => {});
+                }}
+                className="rounded border border-rose-500/35 bg-rose-500/10 px-2 py-1 text-[10px] font-semibold text-rose-400 hover:bg-rose-500/20"
+              >
+                Oublier MDP
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={status === 'connecting'}
+              className="ml-auto inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <Plug className="h-3 w-3" /> {status === 'connecting' ? '...' : 'Connecter'}
+            </button>
+          </form>
+        )}
+
+        {/* Quick Cisco Commands Bar when connected */}
+        {status === 'connected' && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 bg-slate-950/80 px-3 py-1.5 text-[10px]">
+            <div className="flex flex-wrap gap-1">
+              {QUICK_CMDS.map((q) => (
+                <button
+                  key={q.label}
+                  type="button"
+                  onClick={() => sendCmd(q.cmd)}
+                  className="rounded border border-slate-800 bg-slate-900 px-2 py-0.5 font-mono text-sky-300 hover:border-sky-500/50"
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={disconnect}
+              className="inline-flex items-center gap-1 rounded bg-rose-600/20 px-2 py-0.5 font-semibold text-rose-400 hover:bg-rose-600/30"
+            >
+              <PlugZap className="h-3 w-3" /> Déconnecter
+            </button>
+          </div>
+        )}
+
+        {/* Interactive xterm.js viewport */}
+        <div className="min-h-0 flex-1 w-full bg-[#020617] p-2">
+          <div ref={containerRef} className="h-full w-full" />
+        </div>
       </div>
+
+      {/* Flexible Resize Handles (right edge, bottom edge, bottom-right corner) */}
+      {!maximized && !minimized && (
+        <>
+          <div
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              setResizing({
+                mode: 'e',
+                startX: e.clientX,
+                startY: e.clientY,
+                startW: size.width,
+                startH: size.height,
+              });
+            }}
+            className="absolute bottom-3 right-0 top-10 w-1.5 cursor-ew-resize hover:bg-sky-500/40"
+          />
+          <div
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              setResizing({
+                mode: 's',
+                startX: e.clientX,
+                startY: e.clientY,
+                startW: size.width,
+                startH: size.height,
+              });
+            }}
+            className="absolute bottom-0 left-3 right-3 h-1.5 cursor-ns-resize hover:bg-sky-500/40"
+          />
+          <div
+            title="Glisser pour redimensionner librement"
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              setResizing({
+                mode: 'se',
+                startX: e.clientX,
+                startY: e.clientY,
+                startW: size.width,
+                startH: size.height,
+              });
+            }}
+            className="absolute bottom-0 right-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-slate-500 hover:text-sky-400"
+          >
+            <svg viewBox="0 0 10 10" className="h-2.5 w-2.5">
+              <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </div>
+        </>
+      )}
     </div>
   );
 };

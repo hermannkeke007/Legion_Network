@@ -1,8 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BoxSelect,
   Cable,
+  Cloud,
   LayoutGrid,
   Link2,
+  PanelRightClose,
+  PanelRightOpen,
   Play,
   Plus,
   Router,
@@ -49,6 +53,10 @@ const PORT_PRESETS: Array<{ label: string; ports: string[] }> = [
   {
     label: 'Serveur (eth0, eth1)',
     ports: ['eth0', 'eth1'],
+  },
+  {
+    label: 'Cloud Internet (WAN)',
+    ports: ['WAN1', 'WAN2', 'ISP-Fiber', 'ISP-Backup'],
   },
 ];
 
@@ -170,16 +178,23 @@ const CiscoDeviceSvg: React.FC<{ type: string; statusColor: string; isCustom?: b
   }
 
   if (type === 'cloud') {
+    // Classic Cisco / EVE-NG fluffy Internet WAN Cloud
     return (
       <g>
+        <ellipse cx="0" cy="4" rx="38" ry="20" fill={statusColor} fillOpacity="0.16" />
         <path
-          d="M -18 12 H 18 A 10 10 0 0 0 19 -8 A 14 14 0 0 0 -8 -12 A 11 11 0 0 0 -18 12 Z"
-          fill="#0c4a6e"
-          stroke={statusColor}
-          strokeWidth="2"
+          d="M -22 14 H 23 C 31 14 35 8 34 2 C 34 -4 28 -8 22 -8 C 20 -17 11 -22 1 -20 C -6 -24 -17 -20 -19 -11 C -27 -11 -33 -5 -33 3 C -33 9 -28 14 -22 14 Z"
+          fill="#0284c7"
+          stroke="#7dd3fc"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
         />
-        <text y="4" textAnchor="middle" className="fill-sky-200 font-mono text-[9px] font-bold">
-          WAN
+        <text
+          y="2"
+          textAnchor="middle"
+          className="fill-white font-mono text-[9px] font-bold tracking-wider"
+        >
+          INTERNET
         </text>
       </g>
     );
@@ -212,13 +227,25 @@ const CiscoDeviceSvg: React.FC<{ type: string; statusColor: string; isCustom?: b
   );
 };
 
-export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefreshGlobal }) => {
+export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) => {
   const [data, setData] = useState<TopologyData>({ nodes: [], links: [] });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [linkMode, setLinkMode] = useState(false);
   const [linkSourceKey, setLinkSourceKey] = useState<string | null>(null);
   const [preselectedSourcePort, setPreselectedSourcePort] = useState<string>('');
-  const [dragging, setDragging] = useState<{ key: string; dx: number; dy: number } | null>(null);
+  const [groupDrag, setGroupDrag] = useState<{
+    startX: number;
+    startY: number;
+    origins: Record<string, { x: number; y: number }>;
+  } | null>(null);
+  const [marquee, setMarquee] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
   const [checkingId, setCheckingId] = useState<number | null>(null);
 
   // Floating SSH Pop-up Windows (multi-router EVE-NG style!)
@@ -279,9 +306,32 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
     return () => clearInterval(timer);
   }, []);
 
+  // Keyboard shortcuts: Ctrl+A selects all devices, Escape clears selection
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.closest('.xterm')) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setSelectedKeys(data.nodes.map((n) => n.node_key));
+      } else if (e.key === 'Escape') {
+        setSelectedKeys([]);
+        setSelectedKey(null);
+        setInspectorOpen(false);
+        setLinkMode(false);
+        setLinkSourceKey(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [data.nodes]);
+
   const nodeMap = new Map<string, TopologyNode>();
   data.nodes.forEach((n) => nodeMap.set(n.node_key, n));
   const selectedNode = selectedKey ? nodeMap.get(selectedKey) || null : null;
+  const selectedSet = new Set(selectedKeys);
 
   const monitoredCount = data.nodes.filter((n) => n.kind === 'host').length;
   const unmanagedCount = data.nodes.filter((n) => n.kind === 'custom').length;
@@ -345,32 +395,116 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
       }
       return;
     }
+
     setSelectedKey(node.node_key);
     setEditingPorts(false);
+    if (!e.ctrlKey && !e.metaKey && !e.shiftKey && selectedKeys.length <= 1) {
+      setInspectorOpen(true);
+    }
+
+    // Ctrl / Shift + click toggles node in multi-selection
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      setSelectedKeys((prev) =>
+        prev.includes(node.node_key)
+          ? prev.filter((k) => k !== node.node_key)
+          : [...prev, node.node_key]
+      );
+      return;
+    }
+
+    // If dragging an already multi-selected node, move the whole selected group together!
+    const activeGroup = selectedSet.has(node.node_key) ? selectedKeys : [node.node_key];
+    if (!selectedSet.has(node.node_key)) {
+      setSelectedKeys([node.node_key]);
+    }
+
     const pt = getSvgCoords(e);
-    setDragging({ key: node.node_key, dx: pt.x - node.x, dy: pt.y - node.y });
+    const origins: Record<string, { x: number; y: number }> = {};
+    activeGroup.forEach((k) => {
+      const n = nodeMap.get(k);
+      if (n) origins[k] = { x: n.x, y: n.y };
+    });
+    setGroupDrag({ startX: pt.x, startY: pt.y, origins });
+  };
+
+  const handleSvgMouseDown = (e: React.MouseEvent) => {
+    if (linkMode) return;
+    const pt = getSvgCoords(e);
+    setMarquee({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
+    if (!e.ctrlKey && !e.shiftKey) {
+      setSelectedKey(null);
+      setSelectedKeys([]);
+      setInspectorOpen(false);
+    }
   };
 
   const handleSvgMouseMove = (e: React.MouseEvent) => {
-    if (!dragging) return;
-    const pt = getSvgCoords(e);
-    const nx = Math.max(80, Math.min(1040, pt.x - dragging.dx));
-    const ny = Math.max(55, Math.min(545, pt.y - dragging.dy));
-    setData((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) => (n.node_key === dragging.key ? { ...n, x: nx, y: ny } : n)),
-    }));
+    if (groupDrag) {
+      const pt = getSvgCoords(e);
+      let dx = pt.x - groupDrag.startX;
+      let dy = pt.y - groupDrag.startY;
+
+      // Clamp group delta so every node in the selection stays inside the visible canvas!
+      const originList = Object.values(groupDrag.origins);
+      if (originList.length > 0) {
+        const minX = Math.min(...originList.map((o) => o.x));
+        const maxX = Math.max(...originList.map((o) => o.x));
+        const minY = Math.min(...originList.map((o) => o.y));
+        const maxY = Math.max(...originList.map((o) => o.y));
+        dx = Math.max(80 - minX, Math.min(1040 - maxX, dx));
+        dy = Math.max(55 - minY, Math.min(545 - maxY, dy));
+      }
+
+      setData((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => {
+          const orig = groupDrag.origins[n.node_key];
+          if (!orig) return n;
+          return {
+            ...n,
+            x: Math.round((orig.x + dx) * 10) / 10,
+            y: Math.round((orig.y + dy) * 10) / 10,
+          };
+        }),
+      }));
+      return;
+    }
+
+    if (marquee) {
+      const pt = getSvgCoords(e);
+      setMarquee((prev) => (prev ? { ...prev, x2: pt.x, y2: pt.y } : null));
+    }
   };
 
   const handleSvgMouseUp = () => {
-    if (!dragging) return;
-    const node = nodeMap.get(dragging.key);
-    setDragging(null);
-    if (node) {
-      if (node.kind === 'host') {
-        api.saveTopologyNode(node.id, node.x, node.y, node.icon).catch(() => {});
-      } else {
-        api.updateCustomTopologyNode(node.id, { x: node.x, y: node.y }).catch(() => {});
+    if (groupDrag) {
+      const movedKeys = Object.keys(groupDrag.origins);
+      setGroupDrag(null);
+      Promise.all(
+        movedKeys.map((k) => {
+          const node = nodeMap.get(k);
+          if (!node) return Promise.resolve();
+          if (node.kind === 'host') {
+            return api.saveTopologyNode(node.id, node.x, node.y, node.icon).catch(() => {});
+          }
+          return api.updateCustomTopologyNode(node.id, { x: node.x, y: node.y }).catch(() => {});
+        })
+      );
+      return;
+    }
+
+    if (marquee) {
+      const minX = Math.min(marquee.x1, marquee.x2);
+      const maxX = Math.max(marquee.x1, marquee.x2);
+      const minY = Math.min(marquee.y1, marquee.y2);
+      const maxY = Math.max(marquee.y1, marquee.y2);
+      setMarquee(null);
+      if (maxX - minX > 8 || maxY - minY > 8) {
+        const inside = data.nodes
+          .filter((n) => n.x >= minX && n.x <= maxX && n.y >= minY && n.y <= maxY)
+          .map((n) => n.node_key);
+        setSelectedKeys(inside);
+        if (inside.length === 1) setSelectedKey(inside[0]);
       }
     }
   };
@@ -392,6 +526,19 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
     });
     setShowAddCustom(false);
     setCustomName(`Switch-L2-0${unmanagedCount + 2}`);
+    await load();
+  };
+
+  const handleAddInternetCloud = async () => {
+    const cloudCount = data.nodes.filter((n) => n.kind === 'custom' && n.icon === 'cloud').length;
+    await api.createCustomTopologyNode({
+      name: cloudCount === 0 ? 'Internet' : `Internet-ISP${cloudCount + 1}`,
+      subtitle: 'Cloud WAN / FAI',
+      icon: 'cloud',
+      ports: ['WAN1', 'WAN2', 'ISP-Fiber', 'ISP-Backup'],
+      x: 560 + (cloudCount % 3) * 140,
+      y: 78,
+    });
     await load();
   };
 
@@ -444,6 +591,13 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
+            onClick={handleAddInternetCloud}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500"
+          >
+            <Cloud className="h-3.5 w-3.5" /> + Cloud Internet
+          </button>
+
+          <button
             onClick={() => setShowAddCustom((v) => !v)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
           >
@@ -471,6 +625,28 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
           </button>
 
           <button
+            onClick={() => {
+              if (selectedKeys.length === data.nodes.length && data.nodes.length > 0) {
+                setSelectedKeys([]);
+                setSelectedKey(null);
+              } else {
+                setSelectedKeys(data.nodes.map((n) => n.node_key));
+              }
+            }}
+            title="Tout sélectionner (Ctrl+A) pour déplacer toute la topologie d'un coup"
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+              selectedKeys.length > 1
+                ? 'border border-sky-500/40 bg-sky-500/15 text-sky-300'
+                : 'border border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <BoxSelect className="h-3.5 w-3.5" />
+            {selectedKeys.length > 1
+              ? `${selectedKeys.length} sélectionnés`
+              : 'Tout sélectionner'}
+          </button>
+
+          <button
             onClick={async () => {
               await api.autoLayoutTopology();
               await load();
@@ -478,6 +654,23 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-800"
           >
             <LayoutGrid className="h-3.5 w-3.5" /> Auto-Disposition
+          </button>
+
+          <button
+            onClick={() => setInspectorOpen((v) => !v)}
+            title={inspectorOpen ? "Masquer l'inspecteur (agrandir la carte)" : "Afficher l'inspecteur & ports"}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+              inspectorOpen
+                ? 'border border-sky-500/40 bg-sky-500/15 text-sky-300'
+                : 'border border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            {inspectorOpen ? (
+              <PanelRightClose className="h-3.5 w-3.5" />
+            ) : (
+              <PanelRightOpen className="h-3.5 w-3.5" />
+            )}
+            Inspecteur
           </button>
         </div>
       </div>
@@ -570,8 +763,12 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
       )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Interactive Canvas */}
-        <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80 lg:col-span-8 xl:col-span-9">
+        {/* Interactive Canvas — expands to 100% width when Inspector is hidden! */}
+        <div
+          className={`relative overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80 transition-all ${
+            inspectorOpen ? 'lg:col-span-8 xl:col-span-9' : 'lg:col-span-12'
+          }`}
+        >
           {data.nodes.length === 0 ? (
             <div className="flex h-[540px] flex-col items-center justify-center text-center text-xs text-slate-400">
               <Router className="mb-2 h-8 w-8 text-slate-600" />
@@ -582,15 +779,23 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
             <svg
               ref={svgRef}
               viewBox="0 0 1120 620"
-              className="h-[560px] w-full select-none bg-[#050b18]"
+              className={`w-full select-none bg-slate-950 transition-all ${
+                inspectorOpen ? 'h-[580px]' : 'h-[660px]'
+              }`}
+              onMouseDown={handleSvgMouseDown}
               onMouseMove={handleSvgMouseMove}
               onMouseUp={handleSvgMouseUp}
               onMouseLeave={handleSvgMouseUp}
-              onClick={() => setSelectedKey(null)}
             >
               <defs>
                 <pattern id="topo-grid" width="32" height="32" patternUnits="userSpaceOnUse">
-                  <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" strokeWidth="0.6" opacity="0.45" />
+                  <path
+                    d="M 32 0 L 0 0 0 32"
+                    fill="none"
+                    className="stroke-slate-800"
+                    strokeWidth="0.8"
+                    opacity="0.7"
+                  />
                 </pattern>
               </defs>
               <rect width="1120" height="620" fill="url(#topo-grid)" />
@@ -701,7 +906,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
                         width={w}
                         height="17"
                         rx="4"
-                        fill="#0b1222"
+                        className="fill-slate-900"
                         stroke={isSfp ? '#f59e0b' : color}
                         strokeWidth="1.25"
                       />
@@ -710,7 +915,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
                         textAnchor="middle"
                         className={
                           isSfp
-                            ? 'fill-amber-300 font-mono text-[9px] font-bold'
+                            ? 'fill-amber-400 font-mono text-[9px] font-bold'
                             : 'fill-slate-100 font-mono text-[9px] font-bold'
                         }
                       >
@@ -746,7 +951,10 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
                     {/* Layer 2: Device Nodes */}
                     {data.nodes.map((node) => {
                       const color = STATUS_COLOR[node.effective_status] || '#64748b';
-                      const isSelected = selectedKey === node.node_key || linkSourceKey === node.node_key;
+                      const isSelected =
+                        selectedKey === node.node_key ||
+                        selectedSet.has(node.node_key) ||
+                        linkSourceKey === node.node_key;
                       const isCustom = node.kind === 'custom';
                       return (
                         <g
@@ -755,7 +963,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
                           onMouseDown={(e) => handleNodeMouseDown(e, node)}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
-                            setDragging(null);
+                            setGroupDrag(null);
                             if (node.kind === 'host') {
                               openSshPopup(node);
                             }
@@ -789,10 +997,10 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
                             width="136"
                             height="32"
                             rx="6"
-                            fill="#0f172a"
-                            fillOpacity="0.92"
-                            stroke={isSelected ? '#38bdf8' : isCustom ? '#0284c7' : '#1e293b'}
-                            strokeWidth="1"
+                            className="fill-slate-900 stroke-slate-700"
+                            fillOpacity="0.95"
+                            stroke={isSelected ? '#0284c7' : isCustom ? '#0284c7' : undefined}
+                            strokeWidth={isSelected ? '1.5' : '1'}
                           />
                           <text
                             y="37"
@@ -829,9 +1037,8 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
                               width="60"
                               height="15"
                               rx="4"
-                              fill="#020617"
-                              fillOpacity="0.88"
-                              stroke="#1e293b"
+                              className="fill-slate-900 stroke-slate-700"
+                              fillOpacity="0.92"
                               strokeWidth="0.9"
                             />
                             <text
@@ -845,16 +1052,63 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
                         )}
                       </g>
                     ))}
+                    {/* Layer 4: GNS3/EVE-NG Marquee Selection Rectangle */}
+                    {marquee && (
+                      <rect
+                        x={Math.min(marquee.x1, marquee.x2)}
+                        y={Math.min(marquee.y1, marquee.y2)}
+                        width={Math.abs(marquee.x2 - marquee.x1)}
+                        height={Math.abs(marquee.y2 - marquee.y1)}
+                        fill="#38bdf8"
+                        fillOpacity="0.14"
+                        stroke="#38bdf8"
+                        strokeWidth="1.5"
+                        strokeDasharray="5 3"
+                        className="pointer-events-none"
+                      />
+                    )}
                   </>
                 );
               })()}
             </svg>
           )}
+          {/* Compact floating legend when Inspector is hidden */}
+          {!inspectorOpen && data.nodes.length > 0 && (
+            <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-3 rounded-lg border border-slate-800 bg-slate-900/85 px-3 py-1.5 text-[10px] text-slate-400 backdrop-blur-sm">
+              <span className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" /> UP
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-amber-400" /> WARNING / SFP
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-rose-500" /> DOWN
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full border border-dashed border-sky-400" /> L2 / Cloud
+              </span>
+              <span className="hidden text-slate-500 sm:inline">• Double-clic = SSH Pop-up</span>
+            </div>
+          )}
         </div>
 
-        {/* Side Inspector */}
-        <div className="max-h-[562px] overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/80 p-4 text-xs lg:col-span-4 xl:col-span-3">
-          {selectedNode ? (
+        {/* Collapsible Side Inspector */}
+        {inspectorOpen && (
+          <div className="max-h-[582px] overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/80 p-4 text-xs lg:col-span-4 xl:col-span-3">
+            <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Inspecteur & Ports
+              </span>
+              <button
+                type="button"
+                title="Fermer l'inspecteur (agrandir la carte)"
+                onClick={() => setInspectorOpen(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {selectedNode ? (
             <div className="space-y-3.5">
               <div>
                 <div className="flex items-center justify-between gap-2">
@@ -899,29 +1153,45 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
 
               {/* Quick actions */}
               {selectedNode.kind === 'host' ? (
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => openSshPopup(selectedNode)}
-                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-500"
-                  >
-                    <Terminal className="h-3.5 w-3.5" /> SSH Pop-up
-                  </button>
-                  <button
-                    disabled={checkingId === selectedNode.id}
-                    onClick={async () => {
-                      setCheckingId(selectedNode.id);
-                      try {
-                        await api.forceHostCheck(selectedNode.id);
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => openSshPopup(selectedNode)}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-500"
+                    >
+                      <Terminal className="h-3.5 w-3.5" /> SSH Pop-up
+                    </button>
+                    <button
+                      disabled={checkingId === selectedNode.id}
+                      onClick={async () => {
+                        setCheckingId(selectedNode.id);
+                        try {
+                          await api.forceHostCheck(selectedNode.id);
+                          await load();
+                          onRefreshGlobal();
+                        } finally {
+                          setCheckingId(null);
+                        }
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <Play className="h-3.5 w-3.5" /> Check
+                    </button>
+                  </div>
+                  {selectedNode.ssh_credential_id ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!confirm(`Supprimer le mot de passe SSH enregistré pour "${selectedNode.name}" ?`)) return;
+                        await api.deleteHostSshCredentials(selectedNode.id);
                         await load();
                         onRefreshGlobal();
-                      } finally {
-                        setCheckingId(null);
-                      }
-                    }}
-                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
-                  >
-                    <Play className="h-3.5 w-3.5" /> Check
-                  </button>
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 py-1.5 text-[11px] font-medium text-rose-400 hover:bg-rose-500/20"
+                    >
+                      <Trash2 className="h-3 w-3" /> Supprimer le MDP SSH
+                    </button>
+                  ) : null}
                 </div>
               ) : (
                 <button
@@ -1106,7 +1376,8 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onOpenSsh, onRefresh
               </div>
             </div>
           )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Floating Draggable SSH Pop-up Windows (multi-router EVE-NG style) */}

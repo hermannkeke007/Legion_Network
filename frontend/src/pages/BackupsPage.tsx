@@ -357,7 +357,7 @@ export const BackupsPage: React.FC<BackupsPageProps> = ({ hosts }) => {
 
           {viewMode === 'config' && (
             selectedBackup ? (
-              <pre className="max-h-[490px] overflow-auto rounded-lg border border-slate-800 bg-[#020617] p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
+              <pre className="max-h-[490px] overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
                 {(selectedBackup.config_text || '')
                   .split('\n')
                   .filter((line) => !searchText.trim() || line.toLowerCase().includes(searchText.toLowerCase()))
@@ -423,7 +423,7 @@ export const BackupsPage: React.FC<BackupsPageProps> = ({ hosts }) => {
                       </>
                     )}
                   </div>
-                  <div className="max-h-[430px] overflow-auto rounded-lg border border-slate-800 bg-[#020617] font-mono text-[11px]">
+                  <div className="max-h-[430px] overflow-auto rounded-lg border border-slate-800 bg-slate-950 font-mono text-[11px]">
                     {diffData.rows.map((row, i) => (
                       <div
                         key={i}

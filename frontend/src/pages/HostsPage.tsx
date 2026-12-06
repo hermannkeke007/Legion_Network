@@ -152,6 +152,21 @@ export const HostsPage: React.FC<HostsPageProps> = ({
                   >
                     {editingSshHostId === h.id ? 'Fermer' : 'MDP'}
                   </button>
+                  {h.ssh_credential_id ? (
+                    <button
+                      type="button"
+                      title="Supprimer le mot de passe SSH de cet équipement"
+                      onClick={async () => {
+                        if (!confirm(`Supprimer le mot de passe SSH enregistré pour "${h.name}" ?`)) return;
+                        await api.deleteHostSshCredentials(h.id);
+                        loadCredentials();
+                        onRefresh();
+                      }}
+                      className="shrink-0 rounded border border-rose-500/35 bg-rose-500/10 p-1 text-rose-400 hover:bg-rose-500/20"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  ) : null}
                 </div>
 
                 {editingSshHostId === h.id && (

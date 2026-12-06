@@ -386,13 +386,20 @@ def test_ssh_clients_and_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             assert (u3, p3, en3, port3) == ("r3user", "InlineR3Password!", "InlineEnable!", 2200)
             assert "Individuel" in lbl3
 
-            # Verify direct per-host SSH credential save endpoint
+            # Verify direct per-host SSH credential save & delete endpoints
             save_h1 = await client.post(
                 f"/api/hosts/{h1['id']}/ssh-credentials",
                 json={"username": "direct-r1", "password": "DirectPassword1!", "enable_password": "En1", "port": 22},
             )
             assert save_h1.status_code == 200
             assert save_h1.json()["saved"] is True
+
+            del_h1 = await client.delete(f"/api/hosts/{h1['id']}/ssh-credentials")
+            assert del_h1.status_code == 200
+            assert del_h1.json()["deleted"] is True
+            assert del_h1.json()["erased_vault_profile"] is True
+            h1_after = (await client.get(f"/api/hosts/{h1['id']}")).json()
+            assert h1_after["ssh_credential_id"] is None
 
             # Playbooks endpoint
             pbs = (await client.get("/api/automation/playbooks")).json()

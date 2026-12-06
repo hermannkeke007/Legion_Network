@@ -260,3 +260,35 @@ async def save_host_ssh_credentials(host_id: int, payload: HostSshCredentialsSav
         "ssh_credential_id": cred_id,
         "ssh_credential_name": profile_name,
     }
+
+
+@router.delete("/{host_id}/ssh-credentials")
+async def delete_host_ssh_credentials(host_id: int) -> dict:
+    """Remove the SSH password/profile from a host and erase its dedicated vault entry if unshared."""
+    with db_session() as conn:
+        host = conn.execute(
+            "SELECT id, name, ssh_credential_id FROM hosts WHERE id = ?", (host_id,)
+        ).fetchone()
+        if not host:
+            raise HTTPException(status_code=404, detail="Hôte introuvable")
+
+        cred_id = host["ssh_credential_id"]
+        conn.execute("UPDATE hosts SET ssh_credential_id = NULL WHERE id = ?", (host_id,))
+
+        erased_vault_profile = False
+        if cred_id:
+            others = conn.execute(
+                "SELECT COUNT(*) FROM hosts WHERE ssh_credential_id = ?", (cred_id,)
+            ).fetchone()[0]
+            cred = conn.execute(
+                "SELECT name FROM ssh_credentials WHERE id = ?", (cred_id,)
+            ).fetchone()
+            if others == 0 and cred and cred["name"] == f"SSH-{host['name']}":
+                conn.execute("DELETE FROM ssh_credentials WHERE id = ?", (cred_id,))
+                erased_vault_profile = True
+
+    return {
+        "deleted": True,
+        "host_id": host_id,
+        "erased_vault_profile": erased_vault_profile,
+    }
