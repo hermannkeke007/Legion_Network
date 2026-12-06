@@ -3,6 +3,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import {
+  ClipboardPaste,
+  Copy,
   ExternalLink,
   Plug,
   PlugZap,
@@ -11,6 +13,12 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { Host, SshCredential } from '../types';
+import {
+  attachTerminalClipboard,
+  copyTerminalSelection,
+  handleTerminalContextMenu,
+  pasteIntoTerminal,
+} from '../utils/terminalClipboard';
 
 interface SshPageProps {
   hosts: Host[];
@@ -52,7 +60,15 @@ export const SshPage: React.FC<SshPageProps> = ({
   const [statusMsg, setStatusMsg] = useState('Prêt — entre l’IP du routeur/serveur et tes identifiants SSH.');
   const [puttyAvailable, setPuttyAvailable] = useState(false);
   const [cmdSet, setCmdSet] = useState<'cisco' | 'linux'>('cisco');
+  const [clipFeedback, setClipFeedback] = useState('');
   const lastAutoConnectSeqRef = useRef<number>(0);
+  const clipTimerRef = useRef<number | null>(null);
+
+  const showClipFeedback = (msg: string) => {
+    setClipFeedback(msg);
+    if (clipTimerRef.current) window.clearTimeout(clipTimerRef.current);
+    clipTimerRef.current = window.setTimeout(() => setClipFeedback(''), 1800);
+  };
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
@@ -120,6 +136,8 @@ export const SshPage: React.FC<SshPageProps> = ({
     term.writeln('\x1b[90mCompatible Cisco IOS / IOS-XE, EVE-NG, MikroTik, FortiGate & Linux.\x1b[0m');
     term.writeln('\x1b[90mRenseigne l’adresse IP, le port et tes identifiants ci-dessus puis clique sur Connecter.\x1b[0m\r\n');
 
+    const detachClipboard = attachTerminalClipboard(term, showClipFeedback);
+
     term.onData((data) => {
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -144,6 +162,8 @@ export const SshPage: React.FC<SshPageProps> = ({
     fitRef.current = fit;
 
     return () => {
+      detachClipboard();
+      if (clipTimerRef.current) window.clearTimeout(clipTimerRef.current);
       window.removeEventListener('resize', onResize);
       wsRef.current?.close();
       term.dispose();
@@ -526,18 +546,47 @@ export const SshPage: React.FC<SshPageProps> = ({
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => termRef.current?.clear()}
-          title="Effacer l'écran du terminal"
-          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
-        >
-          <Trash2 className="h-3 w-3" /> Effacer
-        </button>
+        <div className="flex items-center gap-1.5">
+          {clipFeedback && (
+            <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+              {clipFeedback}
+            </span>
+          )}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void copyTerminalSelection(termRef.current, showClipFeedback, false)}
+            title="Copier la sélection (Ctrl+C ou Clic droit avec sélection)"
+            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300"
+          >
+            <Copy className="h-3 w-3" /> Copier
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void pasteIntoTerminal(termRef.current, showClipFeedback)}
+            title="Coller dans le terminal (Ctrl+V ou Clic droit)"
+            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/50 hover:text-sky-300"
+          >
+            <ClipboardPaste className="h-3 w-3" /> Coller
+          </button>
+          <button
+            type="button"
+            onClick={() => termRef.current?.clear()}
+            title="Effacer l'écran du terminal"
+            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
+          >
+            <Trash2 className="h-3 w-3" /> Effacer
+          </button>
+        </div>
       </div>
 
       {/* xterm.js Interactive Terminal Container (always dark console for authentic CLI readability) */}
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#020617] p-2 shadow-xl">
+      <div
+        onContextMenu={(e) => handleTerminalContextMenu(e, termRef.current, showClipFeedback)}
+        title="Sélectionne + Ctrl+C (ou clic droit) pour copier · Ctrl+V (ou clic droit) pour coller"
+        className="overflow-hidden rounded-xl border border-slate-800 bg-[#020617] p-2 shadow-xl"
+      >
         <div ref={containerRef} className="h-[460px] w-full" />
       </div>
     </div>

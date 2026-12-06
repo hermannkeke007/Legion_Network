@@ -101,6 +101,7 @@ export default function App() {
     window.addEventListener('pywebviewready', checkBridge);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
         const activeTag = document.activeElement?.tagName;
         const inTerminal = Boolean(document.activeElement?.closest('.xterm'));

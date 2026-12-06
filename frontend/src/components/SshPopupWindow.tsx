@@ -3,6 +3,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import {
+  ClipboardPaste,
+  Copy,
   ExternalLink,
   Maximize2,
   Minimize2,
@@ -14,6 +16,12 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { SshCredential } from '../types';
+import {
+  attachTerminalClipboard,
+  copyTerminalSelection,
+  handleTerminalContextMenu,
+  pasteIntoTerminal,
+} from '../utils/terminalClipboard';
 
 export interface SshPopupSession {
   key: string;
@@ -71,12 +79,20 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
   const [savePassword, setSavePassword] = useState(true);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
   const [statusMsg, setStatusMsg] = useState('Prêt');
+  const [clipFeedback, setClipFeedback] = useState<string>('');
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const autoStartedRef = useRef(false);
+  const clipTimerRef = useRef<number | null>(null);
+
+  const showClipFeedback = (msg: string) => {
+    setClipFeedback(msg);
+    if (clipTimerRef.current) window.clearTimeout(clipTimerRef.current);
+    clipTimerRef.current = window.setTimeout(() => setClipFeedback(''), 1800);
+  };
 
   const disconnect = () => {
     if (wsRef.current) {
@@ -183,6 +199,8 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
     term.open(containerRef.current);
     fit.fit();
 
+    const detachClipboard = attachTerminalClipboard(term, showClipFeedback);
+
     term.onData((data) => {
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -223,6 +241,8 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
       .catch(() => {});
 
     return () => {
+      detachClipboard();
+      if (clipTimerRef.current) window.clearTimeout(clipTimerRef.current);
       wsRef.current?.close();
       term.dispose();
     };
@@ -390,27 +410,55 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
           <span className="truncate font-bold text-white">{session.name}</span>
           <span className="font-mono text-[11px] text-slate-400">({session.address})</span>
           {!minimized && (
-            <span className="hidden truncate text-[10px] text-slate-500 sm:inline">— {statusMsg}</span>
+            clipFeedback ? (
+              <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                {clipFeedback}
+              </span>
+            ) : (
+              <span className="hidden truncate text-[10px] text-slate-500 sm:inline">— {statusMsg}</span>
+            )
           )}
         </div>
 
         <div className="flex items-center gap-1" onMouseDown={(e) => e.stopPropagation()}>
           {!minimized && (
-            <button
-              type="button"
-              title="Ouvrir dans PuTTY"
-              onClick={() =>
-                api.launchExternalSsh({
-                  host: session.address,
-                  port,
-                  username,
-                  client: 'putty',
-                })
-              }
-              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-sky-300"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-            </button>
+            <>
+              <button
+                type="button"
+                title="Copier la sélection (Ctrl+C ou Clic droit avec sélection)"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void copyTerminalSelection(termRef.current, showClipFeedback, false)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium text-slate-300 hover:bg-slate-800 hover:text-emerald-300"
+              >
+                <Copy className="h-3 w-3" />
+                <span className="hidden sm:inline">Copier</span>
+              </button>
+              <button
+                type="button"
+                title="Coller dans le terminal (Ctrl+V ou Clic droit)"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void pasteIntoTerminal(termRef.current, showClipFeedback)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium text-slate-300 hover:bg-slate-800 hover:text-sky-300"
+              >
+                <ClipboardPaste className="h-3 w-3" />
+                <span className="hidden sm:inline">Coller</span>
+              </button>
+              <button
+                type="button"
+                title="Ouvrir dans PuTTY"
+                onClick={() =>
+                  api.launchExternalSsh({
+                    host: session.address,
+                    port,
+                    username,
+                    client: 'putty',
+                  })
+                }
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-sky-300"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -568,8 +616,12 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
           </div>
         )}
 
-        {/* Interactive xterm.js viewport */}
-        <div className="min-h-0 flex-1 w-full bg-[#020617] p-2">
+        {/* Interactive xterm.js viewport (PuTTY/EVE-NG right-click copy/paste + Ctrl+C/V) */}
+        <div
+          onContextMenu={(e) => handleTerminalContextMenu(e, termRef.current, showClipFeedback)}
+          title="Sélectionne + Ctrl+C (ou clic droit) pour copier · Ctrl+V (ou clic droit) pour coller"
+          className="min-h-0 flex-1 w-full bg-[#020617] p-2"
+        >
           <div ref={containerRef} className="h-full w-full" />
         </div>
       </div>

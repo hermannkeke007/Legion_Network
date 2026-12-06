@@ -22,6 +22,113 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.main import app  # noqa: E402
 
+_CF_UNICODETEXT = 13
+_GMEM_MOVEABLE = 0x0002
+
+
+def _win_clipboard_get() -> str:
+    """Read UTF-16 text from the Windows clipboard using 64-bit safe Win32 ctypes."""
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_bool
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_bool
+    user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
+    user32.IsClipboardFormatAvailable.restype = ctypes.c_bool
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_bool
+
+    opened = False
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.015)
+    if not opened:
+        return ""
+    try:
+        if not user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
+            return ""
+        handle = user32.GetClipboardData(_CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    except Exception:
+        return ""
+    finally:
+        user32.CloseClipboard()
+
+
+def _win_clipboard_set(text: str) -> bool:
+    """Write UTF-16 text to the Windows clipboard using 64-bit safe Win32 ctypes."""
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_bool
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = ctypes.c_bool
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_bool
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_bool
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+
+    raw = (text + "\x00").encode("utf-16-le")
+    opened = False
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.015)
+    if not opened:
+        return False
+    hmem = None
+    try:
+        user32.EmptyClipboard()
+        hmem = kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(raw))
+        if not hmem:
+            return False
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            kernel32.GlobalFree(hmem)
+            return False
+        try:
+            ctypes.memmove(ptr, raw, len(raw))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+        if not user32.SetClipboardData(_CF_UNICODETEXT, hmem):
+            kernel32.GlobalFree(hmem)
+            return False
+        # Ownership of hmem transfers to Windows on success
+        return True
+    except Exception:
+        if hmem:
+            try:
+                kernel32.GlobalFree(hmem)
+            except Exception:
+                pass
+        return False
+    finally:
+        user32.CloseClipboard()
+
 
 def find_available_port(preferred: int = 8000) -> int:
     for port in [preferred, 8001, 8002, 8080, 0]:
@@ -111,6 +218,16 @@ def main() -> None:
 
         def is_desktop(self) -> bool:
             return True
+
+        def read_clipboard(self) -> str:
+            if os.name != "nt":
+                return ""
+            return _win_clipboard_get()
+
+        def write_clipboard(self, text: str) -> bool:
+            if os.name != "nt":
+                return False
+            return _win_clipboard_set(text or "")
 
     # Hook Windows Console Ctrl+C / Ctrl+Break so Ctrl+C works immediately even while GUI loop runs
     if os.name == "nt":
