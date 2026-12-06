@@ -403,3 +403,95 @@ def test_ssh_clients_and_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             assert (await client.delete(f"/api/ssh/credentials/{cred2['id']}")).status_code == 200
 
     asyncio.run(_run())
+
+
+def test_topology_backups_diff_and_syslog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _setup_db(tmp_path, monkeypatch)
+    from app.main import app
+    from app.syslog_server import parse_syslog_datagram
+
+    fac, sev, label, body = parse_syslog_datagram("<187>R1: %LINK-3-UPDOWN: Interface Gi0/1 up")
+    assert sev == 3 and label == "ERR" and "Gi0/1" in body
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # Topology nodes + link + position save
+            topo = (await client.get("/api/topology")).json()
+            assert len(topo["nodes"]) >= 2
+            n1, n2 = topo["nodes"][0]["id"], topo["nodes"][1]["id"]
+
+            pos = await client.put(f"/api/topology/nodes/{n1}", json={"x": 320, "y": 210, "icon": "router"})
+            assert pos.status_code == 200
+
+            lnk = await client.post(
+                "/api/topology/links",
+                json={"source_host_id": n1, "target_host_id": n2, "label": "Gi0/1 <-> Gi0/2", "bandwidth": "1 Gbps"},
+            )
+            assert lnk.status_code == 201
+            link_id = lnk.json()["id"]
+            assert (await client.delete(f"/api/topology/links/{link_id}")).status_code == 200
+
+            # Unmanaged L2 Switch custom node + link to monitored host
+            sw = await client.post(
+                "/api/topology/custom-nodes",
+                json={"name": "Switch-L2-Bureau", "subtitle": "Switch L2 24p non managé", "icon": "switch", "x": 500, "y": 300},
+            )
+            assert sw.status_code == 201
+            sw_key = sw.json()["node_key"]
+            sw_lnk = await client.post(
+                "/api/topology/links",
+                json={"source_key": f"host:{n1}", "target_key": sw_key, "label": "Trunk L2", "bandwidth": "1 Gbps"},
+            )
+            assert sw_lnk.status_code == 201
+            topo2 = (await client.get("/api/topology")).json()
+            assert any(node["node_key"] == sw_key for node in topo2["nodes"])
+            assert (await client.delete(f"/api/topology/custom-nodes/{sw.json()['id']}")).status_code == 200
+
+            # Manual config backups + Diff
+            b1 = (
+                await client.post(
+                    "/api/backups/manual",
+                    json={
+                        "host_id": n1,
+                        "host_name": "R1-Core",
+                        "address": "10.0.0.1",
+                        "config_text": "hostname R1-Core\ninterface Gi0/1\n ip address 10.0.0.1 255.255.255.0\n",
+                    },
+                )
+            ).json()
+            b2 = (
+                await client.post(
+                    "/api/backups/manual",
+                    json={
+                        "host_id": n1,
+                        "host_name": "R1-Core",
+                        "address": "10.0.0.1",
+                        "config_text": "hostname R1-Core\ninterface Gi0/1\n ip address 10.0.0.1 255.255.255.0\n ntp server 192.168.1.10\n",
+                    },
+                )
+            ).json()
+            assert b2["changed_from_prev"] == 1
+
+            diff = (await client.get(f"/api/backups/diff?left_id={b1['id']}&right_id={b2['id']}")).json()
+            assert diff["added"] == 1
+            assert diff["removed"] == 0
+            assert diff["identical"] is False
+
+            # SSL & DNS service creation
+            ssl_svc = await client.post(
+                "/api/services",
+                json={
+                    "host_id": n1,
+                    "name": "SSL-Cert-443",
+                    "check_type": "ssl",
+                    "config": {"port": 443},
+                    "warning_threshold": 30,
+                    "critical_threshold": 7,
+                    "unit": "days",
+                    "is_simulated": True,
+                },
+            )
+            assert ssl_svc.status_code == 201
+
+    asyncio.run(_run())

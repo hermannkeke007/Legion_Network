@@ -1,6 +1,6 @@
 export type ServiceStatus = 'OK' | 'WARNING' | 'CRITICAL' | 'UNKNOWN' | 'PENDING';
 export type HostStatus = 'UP' | 'DOWN' | 'UNREACHABLE' | 'PENDING';
-export type CheckType = 'ping' | 'tcp' | 'http' | 'snmp';
+export type CheckType = 'ping' | 'tcp' | 'http' | 'snmp' | 'ssl' | 'dns';
 
 export interface Host {
   id: number;
@@ -383,4 +383,79 @@ export interface AutomationRun {
   duration_ms: number;
   results: AutomationTargetResult[];
   executed_at: string;
+}
+
+export interface TopologyNode {
+  id: number;
+  node_key: string;
+  kind: 'host' | 'custom';
+  name: string;
+  alias: string;
+  address: string;
+  host_group: string;
+  os_type: string;
+  status: HostStatus;
+  effective_status: string;
+  latency_ms: number | null;
+  x: number;
+  y: number;
+  icon: 'router' | 'switch' | 'firewall' | 'server' | 'cloud' | 'wifi';
+  ports?: string[];
+  service_count: number;
+  crit_count: number;
+  warn_count: number;
+}
+
+export interface TopologyLink {
+  id: number;
+  source_key: string;
+  target_key: string;
+  source_port?: string;
+  target_port?: string;
+  label: string;
+  bandwidth: string;
+  status: string;
+}
+
+export interface TopologyData {
+  nodes: TopologyNode[];
+  links: TopologyLink[];
+}
+
+export interface ConfigBackup {
+  id: number;
+  host_id: number | null;
+  host_name: string;
+  address: string;
+  config_text?: string;
+  sha256: string;
+  line_count: number;
+  changed_from_prev: number;
+  author: string;
+  created_at: string;
+}
+
+export interface ConfigDiffResponse {
+  left: { id: number; host_name: string; created_at: string; sha256: string };
+  right: { id: number; host_name: string; created_at: string; sha256: string };
+  added: number;
+  removed: number;
+  identical: boolean;
+  rows: Array<{
+    type: 'equal' | 'add' | 'del';
+    left_no: number | null;
+    right_no: number | null;
+    text: string;
+  }>;
+}
+
+export interface SyslogMessage {
+  id: number;
+  source_ip: string;
+  host_name: string;
+  facility: number;
+  severity: number;
+  severity_label: string;
+  message: string;
+  received_at: string;
 }

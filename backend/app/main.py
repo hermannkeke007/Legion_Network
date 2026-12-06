@@ -14,8 +14,9 @@ from fastapi.staticfiles import StaticFiles
 
 from .database import init_db
 from .poller import poller
-from .routers import discovery, hosts, incidents, notifications, overview, services, sla, ssh
+from .routers import backups, discovery, hosts, incidents, notifications, overview, services, sla, ssh, tools, topology
 from .seed import seed_if_empty
+from .syslog_server import syslog_server
 
 
 class ConnectionManager:
@@ -49,9 +50,15 @@ async def lifespan(_app: FastAPI):
     if os.environ.get("NETPULSE_DEMO_SEED") == "1":
         seed_if_empty()
     poller.set_broadcaster(ws_manager.broadcast)
+    syslog_server.set_broadcaster(ws_manager.broadcast)
     if os.environ.get("NETPULSE_DISABLE_POLLER") != "1":
         poller.start()
+        try:
+            await syslog_server.start(port=1514)
+        except Exception:
+            pass
     yield
+    await syslog_server.stop()
     await poller.stop()
 
 
@@ -78,6 +85,9 @@ app.include_router(sla.router)
 app.include_router(notifications.router)
 app.include_router(discovery.router)
 app.include_router(ssh.router)
+app.include_router(topology.router)
+app.include_router(backups.router)
+app.include_router(tools.router)
 
 
 @app.websocket("/ws")

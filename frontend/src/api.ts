@@ -3,6 +3,8 @@ import type {
   AutomationRun,
   AutomationTargetResult,
   CommentItem,
+  ConfigBackup,
+  ConfigDiffResponse,
   DiscoveredDevice,
   DowntimeItem,
   FingerprintResult,
@@ -19,6 +21,8 @@ import type {
   SnmpInterfaceItem,
   SnmpPreset,
   SshCredential,
+  SyslogMessage,
+  TopologyData,
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -268,4 +272,106 @@ export const api = {
       results: AutomationTargetResult[];
     }>('/api/automation/execute', { method: 'POST', body: JSON.stringify(data) }),
   listAutomationHistory: () => request<AutomationRun[]>('/api/automation/history'),
+
+  // Topology Map
+  getTopology: () => request<TopologyData>('/api/topology'),
+  saveTopologyNode: (hostId: number, x: number, y: number, icon = 'auto', ports?: string[]) =>
+    request(`/api/topology/nodes/${hostId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ x, y, icon, ...(ports !== undefined ? { ports } : {}) }),
+    }),
+  createCustomTopologyNode: (data: {
+    name: string;
+    subtitle: string;
+    icon: string;
+    ports?: string[];
+    x?: number;
+    y?: number;
+  }) => request('/api/topology/custom-nodes', { method: 'POST', body: JSON.stringify(data) }),
+  updateCustomTopologyNode: (
+    id: number,
+    data: { name?: string; subtitle?: string; icon?: string; ports?: string[]; x?: number; y?: number }
+  ) => request(`/api/topology/custom-nodes/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteCustomTopologyNode: (id: number) =>
+    request(`/api/topology/custom-nodes/${id}`, { method: 'DELETE' }),
+  autoLayoutTopology: () => request('/api/topology/auto-layout', { method: 'POST' }),
+  createTopologyLink: (data: {
+    source_key: string;
+    target_key: string;
+    source_port?: string;
+    target_port?: string;
+    label?: string;
+    bandwidth: string;
+  }) => request('/api/topology/links', { method: 'POST', body: JSON.stringify(data) }),
+  deleteTopologyLink: (linkId: number) =>
+    request(`/api/topology/links/${linkId}`, { method: 'DELETE' }),
+
+  // Config Backups & Diff
+  listBackups: (hostId?: number) =>
+    request<ConfigBackup[]>(`/api/backups${hostId ? `?host_id=${hostId}` : ''}`),
+  getBackupDetail: (id: number) => request<ConfigBackup>(`/api/backups/${id}`),
+  diffBackups: (leftId: number, rightId: number) =>
+    request<ConfigDiffResponse>(`/api/backups/diff?left_id=${leftId}&right_id=${rightId}`),
+  runSshBackups: (data: Record<string, unknown>) =>
+    request<{ total: number; success_count: number; results: Array<Record<string, unknown>> }>(
+      '/api/backups/run',
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+  createManualBackup: (data: {
+    host_id: number | null;
+    host_name: string;
+    address: string;
+    config_text: string;
+  }) => request<ConfigBackup>('/api/backups/manual', { method: 'POST', body: JSON.stringify(data) }),
+  deleteBackup: (id: number) => request(`/api/backups/${id}`, { method: 'DELETE' }),
+
+  // Diagnostic Tools & Syslog
+  runTraceroute: (target: string, max_hops = 15) =>
+    request<{
+      target: string;
+      duration_sec: number;
+      hops: Array<{ hop: number; ip: string; rtt_ms: number | null; raw: string }>;
+      raw_output: string;
+    }>('/api/tools/traceroute', { method: 'POST', body: JSON.stringify({ target, max_hops }) }),
+  runPortScan: (target: string) =>
+    request<{
+      target: string;
+      scanned: number;
+      open_count: number;
+      duration_sec: number;
+      open_ports: Array<{ port: number; service: string; open: boolean; latency_ms: number | null }>;
+      all_ports: Array<{ port: number; service: string; open: boolean; latency_ms: number | null }>;
+    }>('/api/tools/port-scan', { method: 'POST', body: JSON.stringify({ target }) }),
+  runDnsLookup: (target: string) =>
+    request<{ target: string; ipv4: string[]; ipv6: string[]; ptr: string; duration_ms: number }>(
+      '/api/tools/dns-lookup',
+      { method: 'POST', body: JSON.stringify({ target }) }
+    ),
+  runSslInspect: (target: string, port = 443) =>
+    request<{
+      hostname: string;
+      port: number;
+      subject: string;
+      issuer: string;
+      expires_at: string;
+      days_left: number;
+      tls_version: string;
+      cipher: string;
+      verified: boolean;
+      sans: string[];
+    }>('/api/tools/ssl-inspect', { method: 'POST', body: JSON.stringify({ target, port }) }),
+  listSyslog: (severity = 'ALL', search = '') => {
+    const q = new URLSearchParams();
+    if (severity && severity !== 'ALL') q.set('severity', severity);
+    if (search.trim()) q.set('search', search.trim());
+    return request<{
+      status: { running: boolean; port: number; received_count: number };
+      messages: SyslogMessage[];
+    }>(`/api/syslog?${q.toString()}`);
+  },
+  startSyslog: (port: number) =>
+    request('/api/syslog/start', { method: 'POST', body: JSON.stringify({ port }) }),
+  stopSyslog: () => request('/api/syslog/stop', { method: 'POST' }),
+  sendTestSyslog: () => request('/api/syslog/test', { method: 'POST' }),
+  clearSyslog: () => request('/api/syslog', { method: 'DELETE' }),
 };

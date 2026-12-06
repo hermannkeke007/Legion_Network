@@ -8,9 +8,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Coroutine, Optional
 
 from .checks import CheckOutcome
+from .checks.dns_check import run_dns_check
 from .checks.http_check import run_http_check
 from .checks.ping_check import run_ping_check
 from .checks.snmp_check import run_snmp_check
+from .checks.ssl_check import run_ssl_check
 from .checks.tcp_check import run_tcp_check
 from .database import db_session
 from .notifier import dispatch_alert
@@ -192,6 +194,22 @@ class PollerEngine:
                     unit=svc["unit"] or "",
                     is_simulated=is_sim,
                     sim_profile=sim_profile,
+                )
+            elif ctype == "ssl":
+                outcome = await run_ssl_check(
+                    svc["host_address"],
+                    config,
+                    warning_threshold=svc["warning_threshold"],
+                    critical_threshold=svc["critical_threshold"],
+                    is_simulated=is_sim,
+                )
+            elif ctype == "dns":
+                outcome = await run_dns_check(
+                    svc["host_address"],
+                    config,
+                    warning_threshold=svc["warning_threshold"],
+                    critical_threshold=svc["critical_threshold"],
+                    is_simulated=is_sim,
                 )
             else:
                 outcome = CheckOutcome(status="UNKNOWN", output=f"Unsupported check type: {ctype}")

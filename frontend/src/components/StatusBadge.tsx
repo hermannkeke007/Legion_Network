@@ -50,6 +50,8 @@ export const CheckTypeBadge: React.FC<{ type: string }> = ({ type }) => {
     tcp: 'bg-indigo-500/10 text-indigo-300 border-indigo-500/25',
     http: 'bg-teal-500/10 text-teal-300 border-teal-500/25',
     snmp: 'bg-fuchsia-500/10 text-fuchsia-300 border-fuchsia-500/25',
+    ssl: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25',
+    dns: 'bg-sky-500/10 text-sky-300 border-sky-500/25',
   };
   const cls = colors[type.toLowerCase()] || 'bg-slate-800 text-slate-300 border-slate-700';
   return (

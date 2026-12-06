@@ -40,7 +40,7 @@ class HostUpdate(BaseModel):
 class ServiceCreate(BaseModel):
     host_id: int
     name: str = Field(..., min_length=1, max_length=120)
-    check_type: Literal["ping", "tcp", "http", "snmp"]
+    check_type: Literal["ping", "tcp", "http", "snmp", "ssl", "dns"]
     config: dict[str, Any] = Field(default_factory=dict)
     check_interval: int = Field(default=30, ge=5, le=3600)
     retry_interval: int = Field(default=10, ge=5, le=600)
@@ -55,7 +55,7 @@ class ServiceCreate(BaseModel):
 
 class ServiceUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
-    check_type: Optional[Literal["ping", "tcp", "http", "snmp"]] = None
+    check_type: Optional[Literal["ping", "tcp", "http", "snmp", "ssl", "dns"]] = None
     config: Optional[dict[str, Any]] = None
     check_interval: Optional[int] = Field(default=None, ge=5, le=3600)
     retry_interval: Optional[int] = Field(default=None, ge=5, le=600)

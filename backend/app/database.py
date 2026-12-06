@@ -215,13 +215,108 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     results_json TEXT NOT NULL DEFAULT '[]',
     executed_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS topology_nodes (
+    host_id INTEGER PRIMARY KEY,
+    x REAL NOT NULL DEFAULT 120,
+    y REAL NOT NULL DEFAULT 120,
+    icon TEXT NOT NULL DEFAULT 'auto',
+    ports_json TEXT NOT NULL DEFAULT '[]',
+    FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS topology_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_host_id INTEGER NOT NULL,
+    target_host_id INTEGER NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    bandwidth TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (source_host_id) REFERENCES hosts(id) ON DELETE CASCADE,
+    FOREIGN KEY (target_host_id) REFERENCES hosts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS topology_custom_nodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    subtitle TEXT NOT NULL DEFAULT 'Switch L2 non supervisé',
+    icon TEXT NOT NULL DEFAULT 'switch',
+    ports_json TEXT NOT NULL DEFAULT '["Gig0/0","Gig0/1","Gig0/2","Gig0/3","Gig1/0","Gig2/0"]',
+    x REAL NOT NULL DEFAULT 560,
+    y REAL NOT NULL DEFAULT 300,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS topology_edges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_key TEXT NOT NULL,
+    target_key TEXT NOT NULL,
+    source_port TEXT NOT NULL DEFAULT '',
+    target_port TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    bandwidth TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS config_backups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_id INTEGER,
+    host_name TEXT NOT NULL,
+    address TEXT NOT NULL,
+    config_text TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    line_count INTEGER NOT NULL DEFAULT 0,
+    changed_from_prev INTEGER NOT NULL DEFAULT 1,
+    author TEXT NOT NULL DEFAULT 'admin',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_config_backups_host_time
+    ON config_backups(host_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS syslog_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_ip TEXT NOT NULL,
+    host_name TEXT NOT NULL DEFAULT '',
+    facility INTEGER NOT NULL DEFAULT 1,
+    severity INTEGER NOT NULL DEFAULT 6,
+    severity_label TEXT NOT NULL DEFAULT 'INFO',
+    message TEXT NOT NULL,
+    received_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_syslog_time
+    ON syslog_messages(received_at DESC);
 """
 
 
 def init_db() -> None:
     with db_session() as conn:
         conn.executescript(SCHEMA_SQL)
-        # Safe migration for existing databases created before ssh_credential_id
+        # Safe migration for existing databases created before ssh_credential_id / ports_json
         cols = {row[1] for row in conn.execute("PRAGMA table_info(hosts)").fetchall()}
         if "ssh_credential_id" not in cols:
             conn.execute("ALTER TABLE hosts ADD COLUMN ssh_credential_id INTEGER")
+        cn_cols = {row[1] for row in conn.execute("PRAGMA table_info(topology_custom_nodes)").fetchall()}
+        if "ports_json" not in cn_cols:
+            conn.execute(
+                "ALTER TABLE topology_custom_nodes ADD COLUMN ports_json TEXT NOT NULL DEFAULT '[\"Gig0/0\",\"Gig0/1\",\"Gig0/2\",\"Gig0/3\",\"Gig1/0\",\"Gig2/0\"]'"
+            )
+        tn_cols = {row[1] for row in conn.execute("PRAGMA table_info(topology_nodes)").fetchall()}
+        if "ports_json" not in tn_cols:
+            conn.execute("ALTER TABLE topology_nodes ADD COLUMN ports_json TEXT NOT NULL DEFAULT '[]'")
+        te_cols = {row[1] for row in conn.execute("PRAGMA table_info(topology_edges)").fetchall()}
+        if "source_port" not in te_cols:
+            conn.execute("ALTER TABLE topology_edges ADD COLUMN source_port TEXT NOT NULL DEFAULT ''")
+        if "target_port" not in te_cols:
+            conn.execute("ALTER TABLE topology_edges ADD COLUMN target_port TEXT NOT NULL DEFAULT ''")
+        # Migrate legacy topology_links into unified topology_edges (if empty)
+        edge_count = conn.execute("SELECT COUNT(*) FROM topology_edges").fetchone()[0]
+        if edge_count == 0:
+            legacy_links = conn.execute("SELECT * FROM topology_links").fetchall()
+            for l in legacy_links:
+                conn.execute(
+                    "INSERT INTO topology_edges (source_key, target_key, label, bandwidth, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (f"host:{l['source_host_id']}", f"host:{l['target_host_id']}", l["label"], l["bandwidth"], l["created_at"]),
+                )

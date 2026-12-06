@@ -106,6 +106,8 @@ export const ResourcesPage: React.FC<ResourcesPageProps> = ({
             <option value="tcp">TCP</option>
             <option value="http">HTTP/HTTPS</option>
             <option value="snmp">SNMP</option>
+            <option value="ssl">SSL/TLS</option>
+            <option value="dns">DNS</option>
           </select>
 
           <select

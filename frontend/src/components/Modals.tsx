@@ -374,6 +374,9 @@ export const ServiceModal: React.FC<{
   const [keyword, setKeyword] = useState('');
   const [oid, setOid] = useState('1.3.6.1.2.1.1.3.0');
   const [snmpLabel, setSnmpLabel] = useState('System Uptime');
+  const [sslHost, setSslHost] = useState('');
+  const [dnsDomain, setDnsDomain] = useState('');
+  const [dnsExpectedIp, setDnsExpectedIp] = useState('');
   const [warning, setWarning] = useState<string>('150');
   const [critical, setCritical] = useState<string>('500');
   const [unit, setUnit] = useState('ms');
@@ -407,6 +410,12 @@ export const ServiceModal: React.FC<{
     }
     if (checkType === 'snmp') {
       config = { oid, label: snmpLabel || name };
+    }
+    if (checkType === 'ssl') {
+      config = { hostname: sslHost.trim() || undefined, port: Number(port) || 443, timeout: 5 };
+    }
+    if (checkType === 'dns') {
+      config = { domain: dnsDomain.trim() || undefined, expected_ip: dnsExpectedIp.trim() };
     }
 
     try {
@@ -464,6 +473,11 @@ export const ServiceModal: React.FC<{
                   setUnit('%');
                   setWarning('75');
                   setCritical('90');
+                } else if (t === 'ssl') {
+                  setPort(443);
+                  setUnit('days');
+                  setWarning('30');
+                  setCritical('7');
                 } else {
                   setUnit('ms');
                   setWarning(t === 'http' ? '500' : '150');
@@ -476,6 +490,8 @@ export const ServiceModal: React.FC<{
               <option value="tcp">TCP (Port ouvert & temps connexion)</option>
               <option value="http">HTTP / HTTPS (Code, Latence, Mot-clé)</option>
               <option value="snmp">SNMP v1/v2c (OID équipement réseau)</option>
+              <option value="ssl">SSL / TLS (Expiration certificat en jours)</option>
+              <option value="dns">DNS (Résolution & latence)</option>
             </select>
           </div>
         </div>
@@ -575,6 +591,52 @@ export const ServiceModal: React.FC<{
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
                 />
               </div>
+            </div>
+          </div>
+        )}
+
+        {checkType === 'ssl' && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-slate-400">Nom d'hôte SNI (optionnel)</label>
+              <input
+                value={sslHost}
+                onChange={(e) => setSslHost(e.target.value)}
+                placeholder="Laisse vide = adresse hôte"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-slate-400">Port TLS</label>
+              <input
+                type="number"
+                value={port}
+                onChange={(e) => setPort(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+              />
+            </div>
+          </div>
+        )}
+
+        {checkType === 'dns' && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-slate-400">Domaine à résoudre</label>
+              <input
+                value={dnsDomain}
+                onChange={(e) => setDnsDomain(e.target.value)}
+                placeholder="ex: intranet.corp.local"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-slate-400">IP attendue (optionnel)</label>
+              <input
+                value={dnsExpectedIp}
+                onChange={(e) => setDnsExpectedIp(e.target.value)}
+                placeholder="ex: 192.168.1.10"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+              />
             </div>
           </div>
         )}

@@ -2,15 +2,18 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
+  Archive,
   BarChart3,
   Bell,
   Compass,
   LayoutDashboard,
+  Map as MapIcon,
   Network,
   Power,
   Server,
   Terminal,
   Workflow,
+  Wrench,
 } from 'lucide-react';
 import { api } from './api';
 import type { Host, OverviewData, Service } from './types';
@@ -18,6 +21,7 @@ import { HostModal, ServiceModal } from './components/Modals';
 import { ServiceDrawer } from './components/ServiceDrawer';
 import { TopBar } from './components/TopBar';
 import { AutomationPage } from './pages/AutomationPage';
+import { BackupsPage } from './pages/BackupsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DiscoveryPage } from './pages/DiscoveryPage';
 import { HostsPage } from './pages/HostsPage';
@@ -27,8 +31,23 @@ import { ResourcesPage } from './pages/ResourcesPage';
 import { SlaPage } from './pages/SlaPage';
 import { SnmpPage } from './pages/SnmpPage';
 import { SshPage } from './pages/SshPage';
+import { ToolsPage } from './pages/ToolsPage';
+import { TopologyPage } from './pages/TopologyPage';
 
-type TabId = 'dashboard' | 'resources' | 'hosts' | 'discovery' | 'snmp' | 'ssh' | 'automation' | 'incidents' | 'sla' | 'notifications';
+type TabId =
+  | 'dashboard'
+  | 'resources'
+  | 'hosts'
+  | 'topology'
+  | 'discovery'
+  | 'snmp'
+  | 'ssh'
+  | 'automation'
+  | 'backups'
+  | 'tools'
+  | 'incidents'
+  | 'sla'
+  | 'notifications';
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('dashboard');
@@ -165,10 +184,13 @@ export default function App() {
       badge: unhandledCount || undefined,
     },
     { id: 'hosts', label: 'Hôtes & Inventaire', icon: <Server className="h-4 w-4" /> },
+    { id: 'topology', label: 'Carte Réseau', icon: <MapIcon className="h-4 w-4" /> },
     { id: 'discovery', label: 'Découverte Réseau', icon: <Compass className="h-4 w-4" /> },
     { id: 'snmp', label: 'Explorateur SNMP', icon: <Network className="h-4 w-4" /> },
     { id: 'ssh', label: 'Console SSH', icon: <Terminal className="h-4 w-4" /> },
     { id: 'automation', label: 'Automatisation', icon: <Workflow className="h-4 w-4" /> },
+    { id: 'backups', label: 'Configs & Backups', icon: <Archive className="h-4 w-4" /> },
+    { id: 'tools', label: 'Outils & Syslog', icon: <Wrench className="h-4 w-4" /> },
     {
       id: 'incidents',
       label: 'Incidents & Downtime',
@@ -202,7 +224,7 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
           {navItems.map((item) => {
             const active = tab === item.id;
             return (
@@ -310,6 +332,16 @@ export default function App() {
             />
           )}
 
+          {tab === 'topology' && (
+            <TopologyPage
+              onOpenSsh={(addr) => {
+                setSshTargetAddress(addr);
+                setTab('ssh');
+              }}
+              onRefreshGlobal={refreshAll}
+            />
+          )}
+
           {tab === 'discovery' && (
             <DiscoveryPage hosts={hosts} onImported={refreshAll} />
           )}
@@ -323,6 +355,10 @@ export default function App() {
           )}
 
           {tab === 'automation' && <AutomationPage hosts={hosts} />}
+
+          {tab === 'backups' && <BackupsPage hosts={hosts} />}
+
+          {tab === 'tools' && <ToolsPage hosts={hosts} />}
 
           {tab === 'incidents' && (
             <IncidentsPage

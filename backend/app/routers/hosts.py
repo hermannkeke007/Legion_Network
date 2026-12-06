@@ -138,7 +138,9 @@ async def update_host(host_id: int, payload: HostUpdate) -> dict:
 
 @router.delete("/{host_id}")
 async def delete_host(host_id: int) -> dict:
+    key = f"host:{host_id}"
     with db_session() as conn:
+        conn.execute("DELETE FROM topology_edges WHERE source_key = ? OR target_key = ?", (key, key))
         cur = conn.execute("DELETE FROM hosts WHERE id = ?", (host_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Host not found")
