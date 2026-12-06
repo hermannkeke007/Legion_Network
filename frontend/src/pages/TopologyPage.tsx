@@ -238,6 +238,9 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   const [groupDrag, setGroupDrag] = useState<{
     startX: number;
     startY: number;
+    startClientX: number;
+    startClientY: number;
+    moved: boolean;
     origins: Record<string, { x: number; y: number }>;
   } | null>(null);
   const [marquee, setMarquee] = useState<{
@@ -245,6 +248,15 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
     y1: number;
     x2: number;
     y2: number;
+  } | null>(null);
+  const [vb, setVb] = useState({ x: 0, y: 0, w: 1120, h: 620 });
+  const [panDrag, setPanDrag] = useState<{
+    startClientX: number;
+    startClientY: number;
+    startVbX: number;
+    startVbY: number;
+    scaleX: number;
+    scaleY: number;
   } | null>(null);
   const [checkingId, setCheckingId] = useState<number | null>(null);
 
@@ -306,6 +318,57 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
     return () => clearInterval(timer);
   }, []);
 
+  // Mouse-wheel zoom centered on cursor (non-passive so the page doesn't scroll)
+  const hasNodes = data.nodes.length > 0;
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || !hasNodes) return;
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const ctm = svg.getScreenCTM();
+      let px = 560;
+      let py = 310;
+      if (ctm) {
+        const pt = svg.createSVGPoint();
+        pt.x = e.clientX;
+        pt.y = e.clientY;
+        const t = pt.matrixTransform(ctm.inverse());
+        px = t.x;
+        py = t.y;
+      }
+      const factor = e.deltaY < 0 ? 0.9 : 1.1;
+      setVb((prev) => {
+        const newW = Math.max(1120 / 3.5, Math.min(1120 / 0.45, prev.w * factor));
+        const newH = (newW / 1120) * 620;
+        const rx = (px - prev.x) / prev.w;
+        const ry = (py - prev.y) / prev.h;
+        return {
+          x: px - rx * newW,
+          y: py - ry * newH,
+          w: newW,
+          h: newH,
+        };
+      });
+    };
+
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
+  }, [hasNodes]);
+
+  const zoomBy = (factor: number) => {
+    setVb((prev) => {
+      const cx = prev.x + prev.w / 2;
+      const cy = prev.y + prev.h / 2;
+      const newW = Math.max(1120 / 3.5, Math.min(1120 / 0.45, prev.w * factor));
+      const newH = (newW / 1120) * 620;
+      return { x: cx - newW / 2, y: cy - newH / 2, w: newW, h: newH };
+    });
+  };
+  const resetZoom = () => setVb({ x: 0, y: 0, w: 1120, h: 620 });
+  const zoomPct = Math.round((1120 / vb.w) * 100);
+
   // Keyboard shortcuts: Ctrl+A selects all devices, Escape clears selection
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -364,6 +427,14 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   const getSvgCoords = (e: React.MouseEvent) => {
     const svg = svgRef.current;
     if (!svg) return { x: 0, y: 0 };
+    const ctm = svg.getScreenCTM();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = e.clientX;
+      pt.y = e.clientY;
+      const transformed = pt.matrixTransform(ctm.inverse());
+      return { x: transformed.x, y: transformed.y };
+    }
     const rect = svg.getBoundingClientRect();
     return {
       x: ((e.clientX - rect.left) / rect.width) * 1120,
@@ -372,6 +443,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   };
 
   const handleNodeMouseDown = (e: React.MouseEvent, node: TopologyNode) => {
+    if (e.button !== 0) return;
     e.stopPropagation();
     if (linkMode) {
       if (linkSourceKey === null) {
@@ -398,9 +470,6 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
 
     setSelectedKey(node.node_key);
     setEditingPorts(false);
-    if (!e.ctrlKey && !e.metaKey && !e.shiftKey && selectedKeys.length <= 1) {
-      setInspectorOpen(true);
-    }
 
     // Ctrl / Shift + click toggles node in multi-selection
     if (e.ctrlKey || e.metaKey || e.shiftKey) {
@@ -424,11 +493,35 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
       const n = nodeMap.get(k);
       if (n) origins[k] = { x: n.x, y: n.y };
     });
-    setGroupDrag({ startX: pt.x, startY: pt.y, origins });
+    setGroupDrag({
+      startX: pt.x,
+      startY: pt.y,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      moved: false,
+      origins,
+    });
   };
 
   const handleSvgMouseDown = (e: React.MouseEvent) => {
-    if (linkMode) return;
+    // Middle-click or Alt + Left-click pans the map
+    if (e.button === 1 || (e.button === 0 && e.altKey)) {
+      e.preventDefault();
+      const svg = svgRef.current;
+      if (svg) {
+        const rect = svg.getBoundingClientRect();
+        setPanDrag({
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startVbX: vb.x,
+          startVbY: vb.y,
+          scaleX: vb.w / Math.max(rect.width, 1),
+          scaleY: vb.h / Math.max(rect.height, 1),
+        });
+      }
+      return;
+    }
+    if (e.button !== 0 || linkMode) return;
     const pt = getSvgCoords(e);
     setMarquee({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
     if (!e.ctrlKey && !e.shiftKey) {
@@ -439,7 +532,27 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   };
 
   const handleSvgMouseMove = (e: React.MouseEvent) => {
+    if (panDrag) {
+      const dx = (e.clientX - panDrag.startClientX) * panDrag.scaleX;
+      const dy = (e.clientY - panDrag.startClientY) * panDrag.scaleY;
+      setVb((prev) => ({
+        ...prev,
+        x: panDrag.startVbX - dx,
+        y: panDrag.startVbY - dy,
+      }));
+      return;
+    }
     if (groupDrag) {
+      // Require an intentional >6px pointer movement before dragging so single/double clicks NEVER nudge a router!
+      if (!groupDrag.moved) {
+        const distPx = Math.hypot(
+          e.clientX - groupDrag.startClientX,
+          e.clientY - groupDrag.startClientY
+        );
+        if (distPx < 6) return;
+        setGroupDrag((prev) => (prev ? { ...prev, moved: true } : null));
+      }
+
       const pt = getSvgCoords(e);
       let dx = pt.x - groupDrag.startX;
       let dy = pt.y - groupDrag.startY;
@@ -477,9 +590,15 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   };
 
   const handleSvgMouseUp = () => {
+    if (panDrag) {
+      setPanDrag(null);
+      return;
+    }
     if (groupDrag) {
+      const didMove = groupDrag.moved;
       const movedKeys = Object.keys(groupDrag.origins);
       setGroupDrag(null);
+      if (!didMove) return;
       Promise.all(
         movedKeys.map((k) => {
           const node = nodeMap.get(k);
@@ -670,7 +789,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
             ) : (
               <PanelRightOpen className="h-3.5 w-3.5" />
             )}
-            Inspecteur
+            {selectedNode && !inspectorOpen ? `Inspecteur (${selectedNode.name})` : 'Inspecteur'}
           </button>
         </div>
       </div>
@@ -762,13 +881,9 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Interactive Canvas — expands to 100% width when Inspector is hidden! */}
-        <div
-          className={`relative overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80 transition-all ${
-            inspectorOpen ? 'lg:col-span-8 xl:col-span-9' : 'lg:col-span-12'
-          }`}
-        >
+      <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80">
+        {/* Interactive Canvas — fixed stable full width so opening/closing the Inspector NEVER deforms the topology! */}
+        <div className="relative w-full">
           {data.nodes.length === 0 ? (
             <div className="flex h-[540px] flex-col items-center justify-center text-center text-xs text-slate-400">
               <Router className="mb-2 h-8 w-8 text-slate-600" />
@@ -778,10 +893,10 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
           ) : (
             <svg
               ref={svgRef}
-              viewBox="0 0 1120 620"
-              className={`w-full select-none bg-slate-950 transition-all ${
-                inspectorOpen ? 'h-[580px]' : 'h-[660px]'
-              }`}
+              viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+              preserveAspectRatio="xMidYMid meet"
+              className={`h-[640px] w-full select-none bg-slate-950 ${panDrag ? 'cursor-grabbing' : ''}`}
+              onContextMenu={(e) => e.preventDefault()}
               onMouseDown={handleSvgMouseDown}
               onMouseMove={handleSvgMouseMove}
               onMouseUp={handleSvgMouseUp}
@@ -798,7 +913,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
                   />
                 </pattern>
               </defs>
-              <rect width="1120" height="620" fill="url(#topo-grid)" />
+              <rect x="-1500" y="-1000" width="4200" height="2800" fill="url(#topo-grid)" />
 
               {/* 1. Link Wires (drawn underneath nodes) */}
               {(() => {
@@ -961,6 +1076,15 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
                           key={node.node_key}
                           transform={`translate(${node.x}, ${node.y})`}
                           onMouseDown={(e) => handleNodeMouseDown(e, node)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setGroupDrag(null);
+                            setSelectedKey(node.node_key);
+                            setSelectedKeys([node.node_key]);
+                            setEditingPorts(false);
+                            setInspectorOpen(true);
+                          }}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             setGroupDrag(null);
@@ -973,8 +1097,8 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
                         >
                           <title>
                             {node.kind === 'host'
-                              ? `${node.name} (${node.address}) — Double-clic pour ouvrir la pop-up SSH`
-                              : `${node.name} (Non supervisé L2)`}
+                              ? `${node.name} (${node.address}) — Clic droit = Inspecteur · Double-clic = SSH`
+                              : `${node.name} (Non supervisé L2) — Clic droit = Inspecteur`}
                           </title>
                           {isSelected && (
                             <circle
@@ -1087,14 +1211,53 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
               <span className="flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full border border-dashed border-sky-400" /> L2 / Cloud
               </span>
-              <span className="hidden text-slate-500 sm:inline">• Double-clic = SSH Pop-up</span>
+              <span className="hidden text-slate-500 sm:inline">
+                • Clic droit = Inspecteur · Double-clic = SSH · Ctrl+Molette = Zoom
+              </span>
+            </div>
+          )}
+
+          {/* Compact Zoom Controls */}
+          {data.nodes.length > 0 && (
+            <div
+              className={`absolute bottom-3 z-10 flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/90 p-1 text-[11px] text-slate-300 shadow-lg backdrop-blur-sm ${
+                inspectorOpen ? 'right-[332px]' : 'right-3'
+              }`}
+            >
+              <button
+                type="button"
+                title="Dézoomer (Ctrl + molette vers le bas)"
+                onClick={() => zoomBy(1.15)}
+                className="rounded px-2 py-0.5 font-bold hover:bg-slate-800 hover:text-white"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                title="Réinitialiser le zoom (100%)"
+                onClick={resetZoom}
+                className="min-w-[44px] rounded px-1.5 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-slate-800"
+              >
+                {zoomPct}%
+              </button>
+              <button
+                type="button"
+                title="Zoomer (Ctrl + molette vers le haut)"
+                onClick={() => zoomBy(0.85)}
+                className="rounded px-2 py-0.5 font-bold hover:bg-slate-800 hover:text-white"
+              >
+                +
+              </button>
             </div>
           )}
         </div>
 
-        {/* Collapsible Side Inspector */}
+        {/* Floating Overlay Inspector (never resizes or deforms the SVG map underneath!) */}
         {inspectorOpen && (
-          <div className="max-h-[582px] overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/80 p-4 text-xs lg:col-span-4 xl:col-span-3">
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute bottom-3 right-3 top-3 z-20 w-[310px] max-w-[calc(100%-24px)] overflow-y-auto rounded-xl border border-slate-700/80 bg-slate-900/95 p-4 text-xs shadow-2xl backdrop-blur-md"
+          >
             <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Inspecteur & Ports

@@ -584,7 +584,6 @@ export const SshPage: React.FC<SshPageProps> = ({
       {/* xterm.js Interactive Terminal Container (always dark console for authentic CLI readability) */}
       <div
         onContextMenu={(e) => handleTerminalContextMenu(e, termRef.current, showClipFeedback)}
-        title="Sélectionne + Ctrl+C (ou clic droit) pour copier · Ctrl+V (ou clic droit) pour coller"
         className="overflow-hidden rounded-xl border border-slate-800 bg-[#020617] p-2 shadow-xl"
       >
         <div ref={containerRef} className="h-[460px] w-full" />

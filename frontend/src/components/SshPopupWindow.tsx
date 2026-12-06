@@ -619,7 +619,6 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
         {/* Interactive xterm.js viewport (PuTTY/EVE-NG right-click copy/paste + Ctrl+C/V) */}
         <div
           onContextMenu={(e) => handleTerminalContextMenu(e, termRef.current, showClipFeedback)}
-          title="Sélectionne + Ctrl+C (ou clic droit) pour copier · Ctrl+V (ou clic droit) pour coller"
           className="min-h-0 flex-1 w-full bg-[#020617] p-2"
         >
           <div ref={containerRef} className="h-full w-full" />
