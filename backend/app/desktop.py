@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import os
 import signal
@@ -229,6 +230,87 @@ def main() -> None:
                 return False
             return _win_clipboard_set(text or "")
 
+        def save_text_file(self, filename: str, content: str) -> dict[str, object]:
+            win = window_holder.get("win")
+            safe_name = os.path.basename(filename or "export.csv")
+            ext = Path(safe_name).suffix.lower()
+            if ext == ".csv":
+                file_types = ("Fichiers CSV (*.csv)", "Tous les fichiers (*.*)")
+            elif ext == ".cfg":
+                file_types = ("Configurations (*.cfg;*.txt)", "Tous les fichiers (*.*)")
+            else:
+                file_types = ("Fichiers texte (*.txt)", "Tous les fichiers (*.*)")
+
+            target_path: str | None = None
+            if win is not None:
+                try:
+                    dialog_type = getattr(getattr(webview, "FileDialog", None), "SAVE", webview.SAVE_DIALOG)
+                    selected = win.create_file_dialog(
+                        dialog_type,
+                        directory=str(Path.home() / "Downloads"),
+                        save_filename=safe_name,
+                        file_types=file_types,
+                    )
+                    if isinstance(selected, (list, tuple)):
+                        target_path = str(selected[0]) if selected else None
+                    elif isinstance(selected, str) and selected.strip():
+                        target_path = selected.strip()
+                    else:
+                        return {"saved": False, "cancelled": True}
+                except Exception:
+                    target_path = None
+
+            if not target_path:
+                dl_dir = Path.home() / "Downloads"
+                dl_dir.mkdir(parents=True, exist_ok=True)
+                target_path = str(dl_dir / safe_name)
+
+            try:
+                Path(target_path).write_text(content, encoding="utf-8")
+                return {"saved": True, "path": target_path}
+            except Exception as exc:
+                return {"saved": False, "error": str(exc)}
+
+        def save_binary_file(self, filename: str, base64_data: str) -> dict[str, object]:
+            win = window_holder.get("win")
+            safe_name = os.path.basename(filename or "rapport.pdf")
+            ext = Path(safe_name).suffix.lower()
+            if ext == ".pdf":
+                file_types = ("Fichiers PDF (*.pdf)", "Tous les fichiers (*.*)")
+            else:
+                file_types = ("Tous les fichiers (*.*)",)
+
+            target_path: str | None = None
+            if win is not None:
+                try:
+                    dialog_type = getattr(getattr(webview, "FileDialog", None), "SAVE", webview.SAVE_DIALOG)
+                    selected = win.create_file_dialog(
+                        dialog_type,
+                        directory=str(Path.home() / "Downloads"),
+                        save_filename=safe_name,
+                        file_types=file_types,
+                    )
+                    if isinstance(selected, (list, tuple)):
+                        target_path = str(selected[0]) if selected else None
+                    elif isinstance(selected, str) and selected.strip():
+                        target_path = selected.strip()
+                    else:
+                        return {"saved": False, "cancelled": True}
+                except Exception:
+                    target_path = None
+
+            if not target_path:
+                dl_dir = Path.home() / "Downloads"
+                dl_dir.mkdir(parents=True, exist_ok=True)
+                target_path = str(dl_dir / safe_name)
+
+            try:
+                raw = base64.b64decode(base64_data)
+                Path(target_path).write_bytes(raw)
+                return {"saved": True, "path": target_path}
+            except Exception as exc:
+                return {"saved": False, "error": str(exc)}
+
     # Hook Windows Console Ctrl+C / Ctrl+Break so Ctrl+C works immediately even while GUI loop runs
     if os.name == "nt":
         HANDLER_ROUTINE = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_ulong)
@@ -257,6 +339,8 @@ def main() -> None:
     )
     window_holder["win"] = win
     win.events.closed += lambda: request_shutdown("Fenetre fermee")
+
+    webview.settings["ALLOW_DOWNLOADS"] = True
 
     try:
         webview.start(debug=False)

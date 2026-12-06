@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, ShieldCheck } from 'lucide-react';
+import { Download, FileText, ShieldCheck } from 'lucide-react';
 import { api } from '../api';
 import type { SlaReport } from '../types';
 import { CheckTypeBadge, StatusBadge } from '../components/StatusBadge';
@@ -10,12 +10,123 @@ export const SlaPage: React.FC<{ onSelectService: (id: number) => void }> = ({
   const [periodHours, setPeriodHours] = useState(24);
   const [slaTarget, setSlaTarget] = useState(99.5);
   const [report, setReport] = useState<SlaReport | null>(null);
+  const [exporting, setExporting] = useState<'csv' | 'pdf' | null>(null);
+  const [exportMsg, setExportMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     api.getSla(periodHours, slaTarget).then(setReport).catch(() => {});
   }, [periodHours, slaTarget]);
 
   const exportUrl = `/api/sla/export.csv?period_hours=${periodHours}&sla_target=${slaTarget}`;
+  const exportPdfUrl = `/api/sla/export.pdf?period_hours=${periodHours}&sla_target=${slaTarget}`;
+
+  const handleExportCsv = async () => {
+    setExporting('csv');
+    setExportMsg(null);
+    const filename = `legion_network-sla-${periodHours}h.csv`;
+    try {
+      const resp = await fetch(exportUrl);
+      if (!resp.ok) throw new Error(`Erreur HTTP ${resp.status}`);
+      const csvText = await resp.text();
+
+      const bridge = (
+        window as unknown as {
+          pywebview?: {
+            api?: {
+              save_text_file?: (
+                name: string,
+                content: string
+              ) => Promise<{ saved?: boolean; cancelled?: boolean; path?: string; error?: string }>;
+            };
+          };
+        }
+      ).pywebview;
+
+      if (bridge?.api?.save_text_file) {
+        const res = await bridge.api.save_text_file(filename, csvText);
+        if (res?.saved) {
+          setExportMsg({ ok: true, text: `CSV enregistré : ${res.path}` });
+        } else if (res?.error) {
+          setExportMsg({ ok: false, text: `Erreur d'enregistrement : ${res.error}` });
+        }
+      } else {
+        const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setExportMsg({ ok: true, text: `CSV téléchargé (${filename})` });
+      }
+    } catch (err) {
+      setExportMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : "Échec de l'export CSV",
+      });
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setExporting('pdf');
+    setExportMsg(null);
+    const filename = `legion_network-sla-${periodHours}h.pdf`;
+    try {
+      const resp = await fetch(exportPdfUrl);
+      if (!resp.ok) throw new Error(`Erreur HTTP ${resp.status}`);
+      const buf = await resp.arrayBuffer();
+
+      const bridge = (
+        window as unknown as {
+          pywebview?: {
+            api?: {
+              save_binary_file?: (
+                name: string,
+                base64Data: string
+              ) => Promise<{ saved?: boolean; cancelled?: boolean; path?: string; error?: string }>;
+            };
+          };
+        }
+      ).pywebview;
+
+      if (bridge?.api?.save_binary_file) {
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        const b64 = btoa(bin);
+        const res = await bridge.api.save_binary_file(filename, b64);
+        if (res?.saved) {
+          setExportMsg({ ok: true, text: `PDF enregistré : ${res.path}` });
+        } else if (res?.error) {
+          setExportMsg({ ok: false, text: `Erreur d'enregistrement : ${res.error}` });
+        }
+      } else {
+        const blob = new Blob([buf], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setExportMsg({ ok: true, text: `PDF téléchargé (${filename})` });
+      }
+    } catch (err) {
+      setExportMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : "Échec de l'export PDF",
+      });
+    } finally {
+      setExporting(null);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -56,15 +167,37 @@ export const SlaPage: React.FC<{ onSelectService: (id: number) => void }> = ({
             <option value={99.9}>Objectif SLA : 99.9%</option>
           </select>
 
-          <a
-            href={exportUrl}
-            download
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+          <button
+            type="button"
+            disabled={exporting !== null}
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
           >
-            <Download className="h-3.5 w-3.5" /> Export CSV
-          </a>
+            <Download className="h-3.5 w-3.5" /> {exporting === 'csv' ? 'Export...' : 'Export CSV'}
+          </button>
+
+          <button
+            type="button"
+            disabled={exporting !== null}
+            onClick={handleExportPdf}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+          >
+            <FileText className="h-3.5 w-3.5" /> {exporting === 'pdf' ? 'Export...' : 'Export PDF'}
+          </button>
         </div>
       </div>
+
+      {exportMsg && (
+        <div
+          className={`rounded-lg border px-3.5 py-2 text-xs ${
+            exportMsg.ok
+              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+              : 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+          }`}
+        >
+          {exportMsg.text}
+        </div>
+      )}
 
       {report && (
         <>
