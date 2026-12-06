@@ -4,6 +4,29 @@
 
 Compatible **Windows** (application bureau native ou navigateur) et **Linux** (serveur web, VM, Raspberry Pi, service `systemd`).
 
+![Tableau de bord Legion_Network](docs/screenshots/dashboard.png)
+
+---
+
+## Aperçu
+
+### Carte Topologique Interactive (Mode Nuit / Mode Jour)
+| Mode Nuit | Mode Jour |
+| --- | --- |
+| ![Carte topologique - mode nuit](docs/screenshots/topology.png) | ![Carte topologique - mode jour](docs/screenshots/topology-light.png) |
+
+### Statut des Ressources & Rapports SLA
+| Statut Ressources | Rapports SLA |
+| --- | --- |
+| ![Statut des ressources](docs/screenshots/resources.png) | ![Rapports SLA](docs/screenshots/sla.png) |
+
+### Console SSH & Outils de Diagnostic
+| Console SSH intégrée | Outils & Syslog |
+| --- | --- |
+| ![Console SSH](docs/screenshots/ssh.png) | ![Outils de diagnostic et Syslog](docs/screenshots/tools.png) |
+
+> Captures réalisées avec les données de démonstration (`NETPULSE_DEMO_SEED=1`).
+
 ---
 
 ## Fonctionnalités incluses
