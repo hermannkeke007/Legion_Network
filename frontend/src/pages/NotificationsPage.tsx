@@ -1,12 +1,24 @@
-import React, { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Mail, Plus, Send, Trash2, Webhook, XCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bell,
+  CheckCircle2,
+  Filter,
+  Mail,
+  Plus,
+  Save,
+  Send,
+  Trash2,
+  Webhook,
+  XCircle,
+} from 'lucide-react';
 import { api } from '../api';
-import type { NotificationChannel, NotificationLog } from '../types';
+import type { NotificationChannel, NotificationLog, Service } from '../types';
 import { formatLocalTime, StatusBadge } from '../components/StatusBadge';
 
 export const NotificationsPage: React.FC = () => {
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [logs, setLogs] = useState<NotificationLog[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
   const [showForm, setShowForm] = useState(false);
 
   // Create form state
@@ -21,24 +33,67 @@ export const NotificationsPage: React.FC = () => {
   const [notifyWarn, setNotifyWarn] = useState(true);
   const [notifyCrit, setNotifyCrit] = useState(true);
   const [notifyRec, setNotifyRec] = useState(true);
+  const [scopeMode, setScopeMode] = useState<'all' | 'custom'>('all');
+  const [selectedServiceIds, setSelectedServiceIds] = useState<number[]>([]);
   const [testResult, setTestResult] = useState<string>('');
 
+  // Inline service-scope editor for existing channels
+  const [editingScopeChannelId, setEditingScopeChannelId] = useState<number | null>(null);
+  const [editScopeMode, setEditScopeMode] = useState<'all' | 'custom'>('all');
+  const [editServiceIds, setEditServiceIds] = useState<number[]>([]);
+  const [savingScope, setSavingScope] = useState(false);
+
   const load = async () => {
-    const [chs, lg] = await Promise.all([api.listChannels(), api.listNotificationLogs()]);
+    const [chs, lg, svcs] = await Promise.all([
+      api.listChannels(),
+      api.listNotificationLogs(),
+      api.listServices(),
+    ]);
     setChannels(chs);
     setLogs(lg);
+    setServices(svcs);
   };
 
   useEffect(() => {
     load();
   }, []);
 
+  const servicesByHost = useMemo(() => {
+    const map = new Map<string, Service[]>();
+    for (const s of services) {
+      const key = `${s.host_name || `Host #${s.host_id}`} (${s.host_address || ''})`;
+      const arr = map.get(key) || [];
+      arr.push(s);
+      map.set(key, arr);
+    }
+    return Array.from(map.entries());
+  }, [services]);
+
+  const toggleId = (list: number[], id: number): number[] =>
+    list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+
+  const toggleHostServices = (list: number[], hostSvcs: Service[]): number[] => {
+    const ids = hostSvcs.map((s) => s.id);
+    const allChecked = ids.length > 0 && ids.every((id) => list.includes(id));
+    if (allChecked) return list.filter((id) => !ids.includes(id));
+    return Array.from(new Set([...list, ...ids]));
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const serviceFilter = scopeMode === 'custom' ? selectedServiceIds : [];
     const config =
       channelType === 'email'
-        ? { smtp_host: smtpHost, smtp_port: smtpPort, username, password, to_email: toEmail, use_tls: true }
-        : { webhook_url: webhookUrl };
+        ? {
+            smtp_host: smtpHost,
+            smtp_port: smtpPort,
+            username,
+            password,
+            to_email: toEmail,
+            use_tls: true,
+            service_ids: serviceFilter,
+          }
+        : { webhook_url: webhookUrl, service_ids: serviceFilter };
 
     await api.createChannel({
       name,
@@ -51,8 +106,42 @@ export const NotificationsPage: React.FC = () => {
     });
     setName('');
     setWebhookUrl('');
+    setScopeMode('all');
+    setSelectedServiceIds([]);
     setShowForm(false);
     await load();
+  };
+
+  const openScopeEditor = (ch: NotificationChannel) => {
+    if (editingScopeChannelId === ch.id) {
+      setEditingScopeChannelId(null);
+      return;
+    }
+    const existingIds = Array.isArray(ch.config?.service_ids)
+      ? (ch.config.service_ids as unknown[]).map(Number).filter((n) => !Number.isNaN(n))
+      : [];
+    setEditingScopeChannelId(ch.id);
+    setEditScopeMode(existingIds.length > 0 ? 'custom' : 'all');
+    setEditServiceIds(existingIds);
+  };
+
+  const saveChannelScope = async (ch: NotificationChannel) => {
+    setSavingScope(true);
+    try {
+      const nextIds = editScopeMode === 'custom' ? editServiceIds : [];
+      await api.updateChannel(ch.id, {
+        config: { ...(ch.config || {}), service_ids: nextIds },
+      });
+      setEditingScopeChannelId(null);
+      setTestResult(
+        nextIds.length === 0
+          ? `Canal "${ch.name}" mis à jour : tous les services sont supervisés.`
+          : `Canal "${ch.name}" mis à jour : ${nextIds.length} service(s) sélectionné(s) pour les alertes.`
+      );
+      await load();
+    } finally {
+      setSavingScope(false);
+    }
   };
 
   const handleTest = async (ch: NotificationChannel) => {
@@ -208,6 +297,115 @@ export const NotificationsPage: React.FC = () => {
             </label>
           </div>
 
+          {/* Service selection scope */}
+          <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200">
+                Services concernés par les alertes
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setScopeMode('all')}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium ${
+                    scopeMode === 'all'
+                      ? 'bg-sky-600 text-white'
+                      : 'border border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Tous les services
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScopeMode('custom')}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium ${
+                    scopeMode === 'custom'
+                      ? 'bg-sky-600 text-white'
+                      : 'border border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Sélectionner ({selectedServiceIds.length})
+                </button>
+              </div>
+            </div>
+
+            {scopeMode === 'custom' && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedServiceIds(
+                        services.filter((s) => s.check_type === 'ping').map((s) => s.id)
+                      )
+                    }
+                    className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-300 hover:bg-emerald-500/20"
+                  >
+                    Uniquement Ping
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedServiceIds(services.map((s) => s.id))}
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:text-white"
+                  >
+                    Tout cocher
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedServiceIds([])}
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-400 hover:text-white"
+                  >
+                    Tout décocher
+                  </button>
+                </div>
+
+                <div className="max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950 p-2.5">
+                  {servicesByHost.map(([hostLabel, svcs]) => {
+                    const allHostChecked =
+                      svcs.length > 0 && svcs.every((s) => selectedServiceIds.includes(s.id));
+                    return (
+                    <div key={hostLabel} className="space-y-1">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-bold text-sky-300">
+                        <input
+                          type="checkbox"
+                          checked={allHostChecked}
+                          onChange={() =>
+                            setSelectedServiceIds((prev) => toggleHostServices(prev, svcs))
+                          }
+                        />
+                        <span>{hostLabel}</span>
+                      </label>
+                      <div className="flex flex-wrap gap-2 pl-4">
+                        {svcs.map((s) => (
+                          <label
+                            key={s.id}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/40"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selectedServiceIds.includes(s.id)}
+                              onChange={() =>
+                                setSelectedServiceIds((prev) => toggleId(prev, s.id))
+                              }
+                            />
+                            <span className="font-mono">{s.name}</span>
+                            <span className="text-[9px] uppercase text-slate-500">
+                              {s.check_type}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                    );
+                  })}
+                  {services.length === 0 && (
+                    <p className="text-[11px] text-slate-500">Aucun service disponible.</p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -228,7 +426,12 @@ export const NotificationsPage: React.FC = () => {
 
       {/* Configured Channels */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {channels.map((ch) => (
+        {channels.map((ch) => {
+          const filteredIds = Array.isArray(ch.config?.service_ids)
+            ? (ch.config.service_ids as unknown[]).map(Number).filter((n) => !Number.isNaN(n))
+            : [];
+          const isEditingScope = editingScopeChannelId === ch.id;
+          return (
           <div
             key={ch.id}
             className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/80 p-4 text-xs"
@@ -248,7 +451,7 @@ export const NotificationsPage: React.FC = () => {
                 </span>
               </div>
 
-              <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10px]">
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]">
                 {ch.notify_on_critical ? (
                   <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-400">CRITICAL</span>
                 ) : null}
@@ -258,7 +461,138 @@ export const NotificationsPage: React.FC = () => {
                 {ch.notify_on_recovery ? (
                   <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400">RECOVERY</span>
                 ) : null}
+                <button
+                  type="button"
+                  onClick={() => openScopeEditor(ch)}
+                  title="Cliquer pour choisir les services à notifier"
+                  className="rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20"
+                >
+                  {filteredIds.length === 0
+                    ? 'Tous les services (cliquer pour filtrer)'
+                    : `${filteredIds.length} service(s) sélectionné(s)`}
+                </button>
               </div>
+
+              {isEditingScope && (
+                <div className="mt-3 space-y-2.5 rounded-lg border border-sky-500/35 bg-slate-950/90 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-sky-300">
+                      Services supervisés par « {ch.name} »
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditScopeMode('all')}
+                        className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                          editScopeMode === 'all'
+                            ? 'bg-sky-600 text-white'
+                            : 'border border-slate-700 bg-slate-900 text-slate-400'
+                        }`}
+                      >
+                        Tous
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditScopeMode('custom')}
+                        className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                          editScopeMode === 'custom'
+                            ? 'bg-sky-600 text-white'
+                            : 'border border-slate-700 bg-slate-900 text-slate-400'
+                        }`}
+                      >
+                        Personnalisé ({editServiceIds.length})
+                      </button>
+                    </div>
+                  </div>
+
+                  {editScopeMode === 'custom' && (
+                    <>
+                      <div className="flex flex-wrap gap-1.5 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditServiceIds(
+                              services.filter((s) => s.check_type === 'ping').map((s) => s.id)
+                            )
+                          }
+                          className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-300"
+                        >
+                          Uniquement Ping
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditServiceIds(services.map((s) => s.id))}
+                          className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300"
+                        >
+                          Tout cocher
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditServiceIds([])}
+                          className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-400"
+                        >
+                          Tout décocher
+                        </button>
+                      </div>
+                      <div className="max-h-48 space-y-2 overflow-y-auto rounded border border-slate-800 bg-slate-900/70 p-2">
+                        {servicesByHost.map(([hostLabel, svcs]) => {
+                          const allHostChecked =
+                            svcs.length > 0 && svcs.every((s) => editServiceIds.includes(s.id));
+                          return (
+                          <div key={hostLabel} className="space-y-1">
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10px] font-bold text-sky-300">
+                              <input
+                                type="checkbox"
+                                checked={allHostChecked}
+                                onChange={() =>
+                                  setEditServiceIds((prev) => toggleHostServices(prev, svcs))
+                                }
+                              />
+                              <span>{hostLabel}</span>
+                            </label>
+                            <div className="flex flex-wrap gap-1.5 pl-4">
+                              {svcs.map((s) => (
+                                <label
+                                  key={s.id}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-800 bg-slate-950 px-1.5 py-0.5 text-[10px] text-slate-200 hover:border-sky-500/40"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={editServiceIds.includes(s.id)}
+                                    onChange={() =>
+                                      setEditServiceIds((prev) => toggleId(prev, s.id))
+                                    }
+                                  />
+                                  <span className="font-mono">{s.name}</span>
+                                </label>
+                              ))}
+                            </div>
+                          </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingScopeChannelId(null)}
+                      className="rounded border border-slate-700 px-2.5 py-1 text-[11px] text-slate-400 hover:text-white"
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingScope}
+                      onClick={() => saveChannelScope(ch)}
+                      className="inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      <Save className="h-3 w-3" /> Enregistrer
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3">
@@ -275,6 +609,18 @@ export const NotificationsPage: React.FC = () => {
               </label>
 
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openScopeEditor(ch)}
+                  title="Choisir quels services envoient des alertes sur ce canal"
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                    isEditingScope
+                      ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                      : 'border-slate-700 bg-slate-800 text-slate-200 hover:border-sky-500/40 hover:text-sky-300'
+                  }`}
+                >
+                  <Filter className="h-3 w-3" /> Services
+                </button>
                 <button
                   onClick={() => handleTest(ch)}
                   className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25"
@@ -293,7 +639,8 @@ export const NotificationsPage: React.FC = () => {
               </div>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Delivery Logs */}

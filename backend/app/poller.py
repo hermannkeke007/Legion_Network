@@ -384,7 +384,7 @@ class PollerEngine:
         # Dispatch external notifications unless suppressed by downtime or acknowledgement
         if trigger_alert and not svc["in_downtime"] and not svc["acknowledged"]:
             sev, msg = trigger_alert
-            await dispatch_alert(svc["host_name"], svc["name"], sev, msg)
+            await dispatch_alert(svc["host_name"], svc["name"], sev, msg, service_id=svc["id"])
 
         return {
             "service_id": svc["id"],

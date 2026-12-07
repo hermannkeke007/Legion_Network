@@ -377,6 +377,7 @@ async def dispatch_alert(
     service_name: str,
     severity: str,
     message: str,
+    service_id: int | None = None,
 ) -> None:
     """Dispatch an alert to all matching enabled notification channels."""
     sev = severity.upper()
@@ -394,6 +395,19 @@ async def dispatch_alert(
             continue
         if sev in ("OK", "RECOVERY") and not ch["notify_on_recovery"]:
             continue
+
+        # Optional per-channel service filter stored in config_json["service_ids"]
+        if service_id is not None:
+            try:
+                cfg = json.loads(ch.get("config_json") or "{}")
+            except Exception:
+                cfg = {}
+            allowed = cfg.get("service_ids")
+            if isinstance(allowed, list) and len(allowed) > 0:
+                allowed_set = {int(x) for x in allowed if str(x).isdigit()}
+                if int(service_id) not in allowed_set:
+                    continue
+
         channels.append(ch)
 
     if not channels:
