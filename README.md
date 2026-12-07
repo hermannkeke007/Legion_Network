@@ -4,6 +4,8 @@
 
 Compatible **Windows** (application bureau native ou navigateur) et **Linux** (serveur web, VM, Raspberry Pi, service `systemd`).
 
+> 📘 **Cours complet pas à pas (Installation → Carte → SSH → SLA → Notifications Gmail/Discord)** : [docs/GUIDE_COMPLET.md](docs/GUIDE_COMPLET.md)
+
 ![Tableau de bord Legion_Network](docs/screenshots/dashboard.png)
 
 ---
