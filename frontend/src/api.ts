@@ -310,6 +310,29 @@ export const api = {
   }) => request('/api/topology/links', { method: 'POST', body: JSON.stringify(data) }),
   deleteTopologyLink: (linkId: number) =>
     request(`/api/topology/links/${linkId}`, { method: 'DELETE' }),
+  createTopologyZone: (data: {
+    label: string;
+    color: string;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+  }) => request('/api/topology/zones', { method: 'POST', body: JSON.stringify(data) }),
+  updateTopologyZone: (
+    zoneId: number,
+    data: { label?: string; color?: string; x?: number; y?: number; width?: number; height?: number }
+  ) => request(`/api/topology/zones/${zoneId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteTopologyZone: (zoneId: number) =>
+    request(`/api/topology/zones/${zoneId}`, { method: 'DELETE' }),
+  syncHostSnmpTraffic: (hostId: number) =>
+    request<{
+      host_id: number;
+      host_name: string;
+      interfaces_found: number;
+      created_count: number;
+      skipped_count: number;
+      created_interfaces: string[];
+    }>(`/api/topology/hosts/${hostId}/sync-snmp-traffic`, { method: 'POST' }),
 
   // Config Backups & Diff
   listBackups: (hostId?: number) =>

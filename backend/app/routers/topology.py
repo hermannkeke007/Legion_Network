@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import sqlite3
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..database import db_session
+from ..discovery import discover_snmp_interfaces
+from ..poller import poller, utc_now_str
 
 router = APIRouter(prefix="/api/topology", tags=["topology"])
 
@@ -19,6 +23,54 @@ CANVAS_MIN_Y, CANVAS_MAX_Y = 55.0, 545.0
 
 def _clamp(val: float, lo: float, hi: float) -> float:
     return round(max(lo, min(hi, val)), 1)
+
+
+def _norm_port_key(port_name: str) -> str:
+    """Normalize Cisco/MikroTik/Linux interface names so topology ports match SNMP ifDescr."""
+    p = (port_name or "").strip().lower()
+    if not p:
+        return ""
+    p = re.sub(r"^gigabitethernet", "gig", p)
+    p = re.sub(r"^fastethernet", "fa", p)
+    p = re.sub(r"^tengigabitethernet", "te", p)
+    p = re.sub(r"^gi(?=\d)", "gig", p)
+    p = re.sub(r"^sfp-sfpplus", "sfp", p)
+    # MikroTik style: Ether1-WAN -> ether1
+    m_eth = re.match(r"^(ether\d+)", p)
+    if m_eth:
+        return m_eth.group(1)
+    return re.sub(r"[\s_]+", "", p)
+
+
+def _port_matches(link_port: str, snmp_iface: str) -> bool:
+    lp = _norm_port_key(link_port)
+    sp = _norm_port_key(snmp_iface)
+    if not lp or not sp:
+        return False
+    if lp == sp:
+        return True
+    # Match Gig1 <-> ether1 (common on MikroTik topology ports)
+    m_g = re.fullmatch(r"gig(\d+)", lp)
+    m_e = re.fullmatch(r"ether(\d+)", sp)
+    if m_g and m_e and m_g.group(1) == m_e.group(1):
+        return True
+    # Match numeric slot/port suffix (e.g. Gig0/0 <-> GigabitEthernet0/0)
+    m_lp_num = re.search(r"(\d+(?:/\d+)+)$", lp)
+    m_sp_num = re.search(r"(\d+(?:/\d+)+)$", sp)
+    if m_lp_num and m_sp_num and m_lp_num.group(1) == m_sp_num.group(1):
+        return True
+    return False
+
+
+def _short_rate(mbps: float) -> str:
+    if mbps >= 1000.0:
+        return f"{mbps / 1000.0:.2f} Gbps"
+    if mbps >= 1.0:
+        return f"{mbps:.2f} Mbps"
+    kbps = mbps * 1000.0
+    if kbps >= 1.0:
+        return f"{kbps:.1f} kbps"
+    return f"{int(round(kbps * 1000.0))} bps"
 
 
 class NodePositionUpdate(BaseModel):
@@ -58,6 +110,24 @@ class TopologyLinkCreate(BaseModel):
     target_port: str = Field(default="", max_length=40)
     label: str = Field(default="", max_length=80)
     bandwidth: str = Field(default="", max_length=40)
+
+
+class TopologyZoneCreate(BaseModel):
+    label: str = Field(default="Zone Réseau", min_length=1, max_length=80)
+    color: Literal["sky", "emerald", "amber", "rose", "violet", "slate"] = "sky"
+    x: float = 120.0
+    y: float = 80.0
+    width: float = Field(default=320.0, ge=120.0, le=1080.0)
+    height: float = Field(default=220.0, ge=80.0, le=600.0)
+
+
+class TopologyZoneUpdate(BaseModel):
+    label: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    color: Optional[Literal["sky", "emerald", "amber", "rose", "violet", "slate"]] = None
+    x: Optional[float] = None
+    y: Optional[float] = None
+    width: Optional[float] = Field(default=None, ge=120.0, le=1080.0)
+    height: Optional[float] = Field(default=None, ge=80.0, le=600.0)
 
 
 def _infer_icon(name: str, os_type: str, host_group: str) -> str:
@@ -120,8 +190,38 @@ async def get_topology() -> dict:
             "SELECT * FROM topology_edges ORDER BY id ASC"
         ).fetchall()
 
+        zones = conn.execute(
+            "SELECT * FROM topology_zones ORDER BY id ASC"
+        ).fetchall()
+
+        snmp_traffic_rows = conn.execute(
+            """
+            SELECT host_id, name, config_json, perfdata_json
+            FROM services
+            WHERE check_type = 'snmp' AND enabled = 1
+            """
+        ).fetchall()
+
+    # Build per-host interface traffic lookup: host_key -> [(iface_name, rx_mbps, tx_mbps)]
+    traffic_by_host: dict[str, list[tuple[str, float, float]]] = {}
+    for sr in snmp_traffic_rows:
+        try:
+            perf = json.loads(sr["perfdata_json"] or "{}")
+            cfg = json.loads(sr["config_json"] or "{}")
+        except Exception:
+            continue
+        if "rx_mbps" not in perf and "tx_mbps" not in perf:
+            continue
+        iface_name = str(perf.get("interface") or cfg.get("interface_name") or sr["name"] or "")
+        iface_name = re.sub(r"^IF-(?:Traffic|InOctets)-", "", iface_name, flags=re.IGNORECASE)
+        rx_v = float(perf.get("rx_mbps") or 0.0)
+        tx_v = float(perf.get("tx_mbps") or 0.0)
+        hk = f"host:{sr['host_id']}"
+        traffic_by_host.setdefault(hk, []).append((iface_name, rx_v, tx_v))
+
     nodes = []
     status_by_key: dict[str, str] = {}
+    latency_by_key: dict[str, Optional[float]] = {}
     total_hosts = len(hosts)
 
     for idx, h in enumerate(hosts):
@@ -169,6 +269,7 @@ async def get_topology() -> dict:
         d["kind"] = "host"
         d["effective_status"] = eff
         status_by_key[key] = eff
+        latency_by_key[key] = d.get("latency_ms")
         nodes.append(d)
 
     for cn in custom_nodes:
@@ -228,9 +329,37 @@ async def get_topology() -> dict:
             link_st = "PENDING"
 
         ld["status"] = link_st
+        s_lat = latency_by_key.get(s_key)
+        t_lat = latency_by_key.get(t_key)
+        lats = [v for v in (s_lat, t_lat) if v is not None]
+        ld["latency_ms"] = round(max(lats), 1) if lats else None
+
+        # Match live SNMP interface Rx/Tx throughput on either endpoint port
+        rx_mbps: Optional[float] = None
+        tx_mbps: Optional[float] = None
+        for endpoint_key, endpoint_port in (
+            (s_key, ld.get("source_port") or ""),
+            (t_key, ld.get("target_port") or ""),
+        ):
+            if not endpoint_port:
+                continue
+            for iface_name, r_v, t_v in traffic_by_host.get(endpoint_key, []):
+                if _port_matches(endpoint_port, iface_name):
+                    rx_mbps, tx_mbps = round(r_v, 3), round(t_v, 3)
+                    break
+            if rx_mbps is not None:
+                break
+
+        ld["rx_mbps"] = round(rx_mbps, 6) if rx_mbps is not None else None
+        ld["tx_mbps"] = round(tx_mbps, 6) if tx_mbps is not None else None
+        ld["traffic_label"] = (
+            f"↓ {_short_rate(rx_mbps)}  ↑ {_short_rate(tx_mbps or 0.0)}"
+            if rx_mbps is not None
+            else None
+        )
         enriched_links.append(ld)
 
-    return {"nodes": nodes, "links": enriched_links}
+    return {"nodes": nodes, "links": enriched_links, "zones": [dict(z) for z in zones]}
 
 
 @router.put("/nodes/{host_id}")
@@ -426,3 +555,143 @@ async def delete_link(link_id: int) -> dict:
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Lien introuvable")
     return {"deleted": True, "link_id": link_id}
+
+
+@router.post("/zones", status_code=201)
+async def create_zone(payload: TopologyZoneCreate) -> dict:
+    with db_session() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO topology_zones (label, color, x, y, width, height)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.label.strip(),
+                payload.color,
+                round(payload.x, 1),
+                round(payload.y, 1),
+                round(payload.width, 1),
+                round(payload.height, 1),
+            ),
+        )
+        row = conn.execute("SELECT * FROM topology_zones WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+@router.put("/zones/{zone_id}")
+async def update_zone(zone_id: int, payload: TopologyZoneUpdate) -> dict:
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM topology_zones WHERE id = ?", (zone_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Zone introuvable")
+        d = dict(row)
+        new_label = payload.label.strip() if payload.label is not None else d["label"]
+        new_color = payload.color if payload.color is not None else d["color"]
+        new_x = round(payload.x, 1) if payload.x is not None else d["x"]
+        new_y = round(payload.y, 1) if payload.y is not None else d["y"]
+        new_w = round(payload.width, 1) if payload.width is not None else d["width"]
+        new_h = round(payload.height, 1) if payload.height is not None else d["height"]
+        conn.execute(
+            """
+            UPDATE topology_zones
+            SET label = ?, color = ?, x = ?, y = ?, width = ?, height = ?
+            WHERE id = ?
+            """,
+            (new_label, new_color, new_x, new_y, new_w, new_h, zone_id),
+        )
+        updated = conn.execute("SELECT * FROM topology_zones WHERE id = ?", (zone_id,)).fetchone()
+    return dict(updated)
+
+
+@router.delete("/zones/{zone_id}")
+async def delete_zone(zone_id: int) -> dict:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM topology_zones WHERE id = ?", (zone_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Zone introuvable")
+    return {"deleted": True, "zone_id": zone_id}
+
+
+@router.post("/hosts/{host_id}/sync-snmp-traffic")
+async def sync_host_snmp_traffic(host_id: int) -> dict:
+    """1-click: discover SNMP interfaces on a host and enable live Rx/Tx traffic probes."""
+    with db_session() as conn:
+        host = conn.execute(
+            "SELECT id, name, address, snmp_community, snmp_version, snmp_port, is_simulated FROM hosts WHERE id = ?",
+            (host_id,),
+        ).fetchone()
+        if not host:
+            raise HTTPException(status_code=404, detail="Hôte introuvable")
+        hd = dict(host)
+
+    try:
+        disc = await discover_snmp_interfaces(
+            host=hd["address"],
+            community=hd["snmp_community"] or "public",
+            port=int(hd["snmp_port"] or 161),
+            version=hd["snmp_version"] or "2c",
+            timeout=3.0,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"SNMP injoignable sur {hd['address']} (vérifie que SNMP v2c est activé avec la community '{hd['snmp_community'] or 'public'}') : {exc}",
+        )
+
+    interfaces = disc.get("interfaces") or []
+    # Prefer UP physical interfaces (skip loopback/null)
+    selected = [
+        i
+        for i in interfaces
+        if not str(i.get("name", "")).lower().startswith(("lo", "null"))
+        and (i.get("oper_status") == 1 or len(interfaces) <= 12)
+    ][:26]
+
+    now_s = utc_now_str()
+    created_ids: list[int] = []
+    created_names: list[str] = []
+    skipped = 0
+
+    with db_session() as conn:
+        for iface in selected:
+            raw_name = str(iface.get("name") or f"if{iface.get('if_index')}")
+            clean_name = raw_name.replace(" ", "_")[:48]
+            svc_name = f"IF-Traffic-{clean_name}"
+            cfg = {
+                "oid": f"1.3.6.1.2.1.2.2.1.10.{iface['if_index']}",
+                "if_index": str(iface["if_index"]),
+                "interface_name": raw_name,
+                "mode": "interface_traffic",
+                "label": f"{raw_name} Débit Rx/Tx",
+            }
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO services (
+                        host_id, name, check_type, config_json,
+                        check_interval, retry_interval, max_check_attempts,
+                        unit, enabled, is_simulated, next_check, last_state_change
+                    ) VALUES (?, ?, 'snmp', ?, 2, 4, 2, 'Mbps', 1, ?, ?, ?)
+                    """,
+                    (host_id, svc_name, json.dumps(cfg), hd["is_simulated"], now_s, now_s),
+                )
+                created_ids.append(int(cur.lastrowid))
+                created_names.append(raw_name)
+            except sqlite3.IntegrityError:
+                skipped += 1
+
+    # Prime counters immediately so real Rx/Tx Mbps appears on the very next poll (20s)
+    for sid in created_ids[:10]:
+        try:
+            await poller.execute_service_check(sid, forced=False)
+        except Exception:
+            pass
+
+    return {
+        "host_id": host_id,
+        "host_name": hd["name"],
+        "interfaces_found": len(interfaces),
+        "created_count": len(created_ids),
+        "skipped_count": skipped,
+        "created_interfaces": created_names,
+    }

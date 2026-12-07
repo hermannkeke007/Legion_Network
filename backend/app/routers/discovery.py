@@ -240,10 +240,13 @@ async def import_snmp_interfaces(payload: SnmpInterfacesImportRequest) -> dict:
                     skipped.append(svc_name)
 
             if iface.monitor_traffic:
-                svc_name = f"IF-InOctets-{clean_name}"
+                svc_name = f"IF-Traffic-{clean_name}"
                 cfg = {
                     "oid": f"1.3.6.1.2.1.2.2.1.10.{iface.if_index}",
-                    "label": f"{iface.name}{label_suffix} InOctets",
+                    "if_index": str(iface.if_index),
+                    "interface_name": iface.name,
+                    "mode": "interface_traffic",
+                    "label": f"{iface.name}{label_suffix} Débit Rx/Tx",
                 }
                 try:
                     conn.execute(
@@ -252,7 +255,7 @@ async def import_snmp_interfaces(payload: SnmpInterfacesImportRequest) -> dict:
                             host_id, name, check_type, config_json,
                             check_interval, retry_interval, max_check_attempts,
                             unit, enabled, is_simulated, next_check, last_state_change
-                        ) VALUES (?, ?, 'snmp', ?, 30, 10, 3, 'octets', 1, ?, ?, ?)
+                        ) VALUES (?, ?, 'snmp', ?, 2, 4, 2, 'Mbps', 1, ?, ?, ?)
                         """,
                         (payload.host_id, svc_name, json.dumps(cfg), host["is_simulated"], now_s, now_s),
                     )

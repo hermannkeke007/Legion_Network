@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   BoxSelect,
   Cable,
   Cloud,
+  Download,
+  Image as ImageIcon,
   LayoutGrid,
   Link2,
   PanelRightClose,
@@ -11,6 +14,7 @@ import {
   Plus,
   Router,
   Settings2,
+  SquareDashed,
   Terminal,
   Trash2,
   Unlink,
@@ -18,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { TopologyData, TopologyLink, TopologyNode } from '../types';
+import type { TopologyData, TopologyLink, TopologyNode, TopologyZone } from '../types';
 import { SshPopupWindow, type SshPopupSession } from '../components/SshPopupWindow';
 import { StatusBadge } from '../components/StatusBadge';
 
@@ -35,6 +39,18 @@ const STATUS_COLOR: Record<string, string> = {
   DOWN: '#ef4444',
   UNMANAGED: '#38bdf8',
   PENDING: '#64748b',
+};
+
+const ZONE_PALETTE: Record<
+  TopologyZone['color'],
+  { stroke: string; fill: string; text: string; name: string }
+> = {
+  sky: { stroke: '#0ea5e9', fill: '#0ea5e9', text: '#38bdf8', name: 'Bleu (Backbone / WAN)' },
+  emerald: { stroke: '#10b981', fill: '#10b981', text: '#34d399', name: 'Vert (LAN / Production)' },
+  amber: { stroke: '#f59e0b', fill: '#f59e0b', text: '#fbbf24', name: 'Orange (DMZ / Accès)' },
+  rose: { stroke: '#f43f5e', fill: '#f43f5e', text: '#fb7185', name: 'Rouge (Critique / Sécurité)' },
+  violet: { stroke: '#8b5cf6', fill: '#8b5cf6', text: '#a78bfa', name: 'Violet (Site Distant / VPN)' },
+  slate: { stroke: '#64748b', fill: '#64748b', text: '#94a3b8', name: 'Gris (Lab / Autre)' },
 };
 
 const PORT_PRESETS: Array<{ label: string; ports: string[] }> = [
@@ -228,10 +244,25 @@ const CiscoDeviceSvg: React.FC<{ type: string; statusColor: string; isCustom?: b
 };
 
 export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) => {
-  const [data, setData] = useState<TopologyData>({ nodes: [], links: [] });
+  const [data, setData] = useState<TopologyData>({ nodes: [], links: [], zones: [] });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [showLatency, setShowLatency] = useState(true);
+  const [showAddZone, setShowAddZone] = useState(false);
+  const [zoneLabel, setZoneLabel] = useState('Backbone Core');
+  const [zoneColor, setZoneColor] = useState<TopologyZone['color']>('sky');
+  const [zoneDrag, setZoneDrag] = useState<{
+    id: number;
+    mode: 'move' | 'resize';
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+  } | null>(null);
+  const [exportMsg, setExportMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [linkMode, setLinkMode] = useState(false);
   const [linkSourceKey, setLinkSourceKey] = useState<string | null>(null);
   const [preselectedSourcePort, setPreselectedSourcePort] = useState<string>('');
@@ -259,6 +290,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
     scaleY: number;
   } | null>(null);
   const [checkingId, setCheckingId] = useState<number | null>(null);
+  const [syncingSnmpId, setSyncingSnmpId] = useState<number | null>(null);
 
   // Floating SSH Pop-up Windows (multi-router EVE-NG style!)
   const [sshPopups, setSshPopups] = useState<SshPopupSession[]>([]);
@@ -306,6 +338,11 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   const [customIcon, setCustomIcon] = useState<'switch' | 'router' | 'cloud' | 'wifi' | 'firewall' | 'server'>('switch');
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const interactingRef = useRef(false);
+
+  useEffect(() => {
+    interactingRef.current = Boolean(groupDrag || zoneDrag || marquee || panDrag);
+  }, [groupDrag, zoneDrag, marquee, panDrag]);
 
   const load = async () => {
     const res = await api.getTopology();
@@ -314,7 +351,11 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
 
   useEffect(() => {
     load();
-    const timer = setInterval(load, 10000);
+    const timer = setInterval(() => {
+      if (!interactingRef.current) {
+        load().catch(() => {});
+      }
+    }, 2000);
     return () => clearInterval(timer);
   }, []);
 
@@ -532,6 +573,30 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   };
 
   const handleSvgMouseMove = (e: React.MouseEvent) => {
+    if (zoneDrag) {
+      const pt = getSvgCoords(e);
+      const dx = pt.x - zoneDrag.startX;
+      const dy = pt.y - zoneDrag.startY;
+      setData((prev) => ({
+        ...prev,
+        zones: (prev.zones || []).map((z) => {
+          if (z.id !== zoneDrag.id) return z;
+          if (zoneDrag.mode === 'move') {
+            return {
+              ...z,
+              x: Math.round(Math.max(10, Math.min(1110 - z.width, zoneDrag.origX + dx)) * 10) / 10,
+              y: Math.round(Math.max(10, Math.min(610 - z.height, zoneDrag.origY + dy)) * 10) / 10,
+            };
+          }
+          return {
+            ...z,
+            width: Math.round(Math.max(140, Math.min(1080, zoneDrag.origW + dx)) * 10) / 10,
+            height: Math.round(Math.max(90, Math.min(580, zoneDrag.origH + dy)) * 10) / 10,
+          };
+        }),
+      }));
+      return;
+    }
     if (panDrag) {
       const dx = (e.clientX - panDrag.startClientX) * panDrag.scaleX;
       const dy = (e.clientY - panDrag.startClientY) * panDrag.scaleY;
@@ -590,6 +655,16 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   };
 
   const handleSvgMouseUp = () => {
+    if (zoneDrag) {
+      const z = (data.zones || []).find((item) => item.id === zoneDrag.id);
+      setZoneDrag(null);
+      if (z) {
+        api
+          .updateTopologyZone(z.id, { x: z.x, y: z.y, width: z.width, height: z.height })
+          .catch(() => {});
+      }
+      return;
+    }
     if (panDrag) {
       setPanDrag(null);
       return;
@@ -625,6 +700,169 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
         setSelectedKeys(inside);
         if (inside.length === 1) setSelectedKey(inside[0]);
       }
+    }
+  };
+
+  const handleCreateZone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!zoneLabel.trim()) return;
+    const count = (data.zones || []).length;
+    await api.createTopologyZone({
+      label: zoneLabel.trim(),
+      color: zoneColor,
+      x: 60 + (count % 3) * 140,
+      y: 45 + (count % 3) * 70,
+      width: 340,
+      height: 220,
+    });
+    setShowAddZone(false);
+    setZoneLabel('Zone Réseau');
+    await load();
+  };
+
+  const buildStandaloneSvg = (): string | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const isLight = document.documentElement.classList.contains('light');
+    const clone = svg.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('viewBox', '0 0 1120 620');
+    clone.setAttribute('width', '1120');
+    clone.setAttribute('height', '620');
+    clone.removeAttribute('class');
+
+    const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    styleEl.textContent = isLight
+      ? `
+        text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        .font-mono { font-family: Consolas, ui-monospace, monospace; }
+        .font-bold { font-weight: 700; }
+        .fill-slate-900 { fill: #ffffff; }
+        .stroke-slate-700 { stroke: #cbd5e1; }
+        .stroke-slate-800 { stroke: #e2e8f0; }
+        .fill-slate-100 { fill: #0f172a; }
+        .fill-slate-400 { fill: #475569; }
+        .fill-sky-400 { fill: #0284c7; }
+        .fill-white { fill: #ffffff; }
+      `
+      : `
+        text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        .font-mono { font-family: Consolas, ui-monospace, monospace; }
+        .font-bold { font-weight: 700; }
+        .fill-slate-900 { fill: #0f172a; }
+        .stroke-slate-700 { stroke: #334155; }
+        .stroke-slate-800 { stroke: #1e293b; }
+        .fill-slate-100 { fill: #f1f5f9; }
+        .fill-slate-400 { fill: #94a3b8; }
+        .fill-sky-400 { fill: #38bdf8; }
+        .fill-white { fill: #ffffff; }
+      `;
+    clone.insertBefore(styleEl, clone.firstChild);
+
+    const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    bgRect.setAttribute('x', '0');
+    bgRect.setAttribute('y', '0');
+    bgRect.setAttribute('width', '1120');
+    bgRect.setAttribute('height', '620');
+    bgRect.setAttribute('fill', isLight ? '#f8fafc' : '#020617');
+    clone.insertBefore(bgRect, styleEl.nextSibling);
+
+    return new XMLSerializer().serializeToString(clone);
+  };
+
+  const handleExportSvg = async () => {
+    setExportMsg(null);
+    const svgStr = buildStandaloneSvg();
+    if (!svgStr) return;
+    const filename = `legion_network-topologie.svg`;
+    const bridge = (
+      window as unknown as {
+        pywebview?: {
+          api?: {
+            save_text_file?: (
+              name: string,
+              content: string
+            ) => Promise<{ saved?: boolean; path?: string; error?: string }>;
+          };
+        };
+      }
+    ).pywebview;
+
+    if (bridge?.api?.save_text_file) {
+      const res = await bridge.api.save_text_file(filename, svgStr);
+      if (res?.saved) setExportMsg({ ok: true, text: `Carte SVG enregistrée : ${res.path}` });
+      else if (res?.error) setExportMsg({ ok: false, text: res.error });
+    } else {
+      const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setExportMsg({ ok: true, text: `Carte SVG téléchargée (${filename})` });
+    }
+  };
+
+  const handleExportPng = async () => {
+    setExportMsg(null);
+    const svgStr = buildStandaloneSvg();
+    if (!svgStr) return;
+    const filename = `legion_network-topologie.png`;
+    try {
+      const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+      const svgUrl = URL.createObjectURL(svgBlob);
+      const img = new window.Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Impossible de convertir la carte en PNG'));
+        img.src = svgUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = 2240;
+      canvas.height = 1240;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas 2D indisponible');
+      ctx.scale(2, 2);
+      ctx.drawImage(img, 0, 0, 1120, 620);
+      URL.revokeObjectURL(svgUrl);
+
+      const dataUrl = canvas.toDataURL('image/png');
+      const b64 = dataUrl.split(',')[1] || '';
+
+      const bridge = (
+        window as unknown as {
+          pywebview?: {
+            api?: {
+              save_binary_file?: (
+                name: string,
+                base64Data: string
+              ) => Promise<{ saved?: boolean; path?: string; error?: string }>;
+            };
+          };
+        }
+      ).pywebview;
+
+      if (bridge?.api?.save_binary_file) {
+        const res = await bridge.api.save_binary_file(filename, b64);
+        if (res?.saved) setExportMsg({ ok: true, text: `Carte PNG HD enregistrée : ${res.path}` });
+        else if (res?.error) setExportMsg({ ok: false, text: res.error });
+      } else {
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setExportMsg({ ok: true, text: `Carte PNG HD téléchargée (${filename})` });
+      }
+    } catch (err) {
+      setExportMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : "Échec de l'export PNG",
+      });
     }
   };
 
@@ -766,6 +1004,48 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
           </button>
 
           <button
+            onClick={() => setShowAddZone((v) => !v)}
+            title="Ajouter une zone colorée (Backbone, DMZ, LAN, Site Distant...)"
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+              showAddZone
+                ? 'border border-violet-500/50 bg-violet-500/20 text-violet-300'
+                : 'border border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <SquareDashed className="h-3.5 w-3.5" /> + Zone
+          </button>
+
+          <button
+            onClick={() => setShowLatency((v) => !v)}
+            title="Afficher / masquer la latence en direct sur les liens (Weathermap)"
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition ${
+              showLatency
+                ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" /> Latence
+          </button>
+
+          <button
+            onClick={handleExportPng}
+            disabled={data.nodes.length === 0}
+            title="Exporter la carte réseau en image PNG Haute Définition"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-40"
+          >
+            <ImageIcon className="h-3.5 w-3.5" /> PNG
+          </button>
+
+          <button
+            onClick={handleExportSvg}
+            disabled={data.nodes.length === 0}
+            title="Exporter la carte réseau en vecteur SVG"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-medium text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5" /> SVG
+          </button>
+
+          <button
             onClick={async () => {
               await api.autoLayoutTopology();
               await load();
@@ -793,6 +1073,67 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
           </button>
         </div>
       </div>
+
+      {exportMsg && (
+        <div
+          className={`flex items-center justify-between rounded-lg border px-3.5 py-2 text-xs ${
+            exportMsg.ok
+              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+              : 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+          }`}
+        >
+          <span>{exportMsg.text}</span>
+          <button type="button" onClick={() => setExportMsg(null)} className="ml-3 opacity-70 hover:opacity-100">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Add Zone Bar */}
+      {showAddZone && (
+        <form
+          onSubmit={handleCreateZone}
+          className="flex flex-wrap items-end gap-3 rounded-xl border border-violet-500/35 bg-slate-900/90 p-3.5 text-xs"
+        >
+          <div>
+            <label className="mb-1 block text-slate-400">Nom de la zone *</label>
+            <input
+              required
+              value={zoneLabel}
+              onChange={(e) => setZoneLabel(e.target.value)}
+              placeholder="ex: Backbone, DMZ, Site Distant..."
+              className="w-52 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 outline-none focus:border-violet-500"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-slate-400">Couleur</label>
+            <select
+              value={zoneColor}
+              onChange={(e) => setZoneColor(e.target.value as TopologyZone['color'])}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+            >
+              {(Object.keys(ZONE_PALETTE) as Array<TopologyZone['color']>).map((c) => (
+                <option key={c} value={c}>
+                  {ZONE_PALETTE[c].name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="submit"
+            className="rounded-lg bg-violet-600 px-3.5 py-1.5 font-semibold text-white hover:bg-violet-500"
+          >
+            Ajouter la zone
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddZone(false)}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300"
+          >
+            Annuler
+          </button>
+        </form>
+      )}
 
       {/* Add Unmanaged L2 Device Bar */}
       {showAddCustom && (
@@ -914,6 +1255,131 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
                 </pattern>
               </defs>
               <rect x="-1500" y="-1000" width="4200" height="2800" fill="url(#topo-grid)" />
+
+              {/* 0. Network Zones (drawn underneath links & nodes, draggable & resizable!) */}
+              {(data.zones || []).map((z) => {
+                const pal = ZONE_PALETTE[z.color] || ZONE_PALETTE.sky;
+                const badgeW = Math.max(76, z.label.length * 6.5 + 28);
+                return (
+                  <g key={`zone-${z.id}`}>
+                    <rect
+                      x={z.x}
+                      y={z.y}
+                      width={z.width}
+                      height={z.height}
+                      rx="12"
+                      fill={pal.fill}
+                      fillOpacity="0.08"
+                      stroke={pal.stroke}
+                      strokeWidth="1.5"
+                      strokeDasharray="7 4"
+                      strokeOpacity="0.7"
+                      className="pointer-events-none"
+                    />
+                    {/* Draggable Zone Header Pill */}
+                    <g
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        const pt = getSvgCoords(e);
+                        setZoneDrag({
+                          id: z.id,
+                          mode: 'move',
+                          startX: pt.x,
+                          startY: pt.y,
+                          origX: z.x,
+                          origY: z.y,
+                          origW: z.width,
+                          origH: z.height,
+                        });
+                      }}
+                      className="cursor-move"
+                    >
+                      <rect
+                        x={z.x + 10}
+                        y={z.y - 11}
+                        width={badgeW}
+                        height={21}
+                        rx="6"
+                        className="fill-slate-900"
+                        stroke={pal.stroke}
+                        strokeWidth="1.2"
+                      />
+                      <text
+                        x={z.x + 18}
+                        y={z.y + 3}
+                        fill={pal.text}
+                        className="font-mono text-[10px] font-bold uppercase tracking-wide"
+                      >
+                        {z.label.slice(0, 26)}
+                      </text>
+                    </g>
+                    {/* Delete Zone button (top-right corner) */}
+                    <g
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        await api.deleteTopologyZone(z.id);
+                        await load();
+                      }}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      className="cursor-pointer opacity-75 hover:opacity-100"
+                    >
+                      <title>Supprimer la zone « {z.label} »</title>
+                      <circle
+                        cx={z.x + z.width - 12}
+                        cy={z.y + 12}
+                        r="8"
+                        className="fill-slate-900"
+                        stroke={pal.stroke}
+                        strokeWidth="1"
+                      />
+                      <text
+                        x={z.x + z.width - 12}
+                        y={z.y + 15.5}
+                        textAnchor="middle"
+                        fill={pal.text}
+                        className="text-[11px] font-bold"
+                      >
+                        ×
+                      </text>
+                    </g>
+                    {/* Resize Handle (bottom-right corner) */}
+                    <g
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        const pt = getSvgCoords(e);
+                        setZoneDrag({
+                          id: z.id,
+                          mode: 'resize',
+                          startX: pt.x,
+                          startY: pt.y,
+                          origX: z.x,
+                          origY: z.y,
+                          origW: z.width,
+                          origH: z.height,
+                        });
+                      }}
+                      className="cursor-nwse-resize"
+                    >
+                      <title>Glisser pour redimensionner la zone</title>
+                      <rect
+                        x={z.x + z.width - 16}
+                        y={z.y + z.height - 16}
+                        width={16}
+                        height={16}
+                        fill="transparent"
+                      />
+                      <path
+                        d={`M ${z.x + z.width - 11} ${z.y + z.height - 4} L ${z.x + z.width - 4} ${z.y + z.height - 11} M ${z.x + z.width - 7} ${z.y + z.height - 4} L ${z.x + z.width - 4} ${z.y + z.height - 7}`}
+                        stroke={pal.stroke}
+                        strokeWidth="1.4"
+                        strokeLinecap="round"
+                      />
+                    </g>
+                  </g>
+                );
+              })}
 
               {/* 1. Link Wires (drawn underneath nodes) */}
               {(() => {
@@ -1148,34 +1614,140 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
                       );
                     })}
 
-                    {/* Layer 3 (TOP): Port Badges & Bandwidth tags — NEVER hidden behind nodes! */}
-                    {computedLinks.map((c) => (
-                      <g key={`lbls-${c.lnk.id}`}>
-                        {renderPortPill(c.spx, c.spy, c.srcPort, c.color, `sp-${c.lnk.id}`)}
-                        {renderPortPill(c.tpx, c.tpy, c.dstPort, c.color, `tp-${c.lnk.id}`)}
-                        {c.lnk.bandwidth && c.dist > 180 && (
-                          <g transform={`translate(${c.mx}, ${c.my})`} className="pointer-events-none">
-                            <rect
-                              x="-30"
-                              y="-8"
-                              width="60"
-                              height="15"
-                              rx="4"
-                              className="fill-slate-900 stroke-slate-700"
-                              fillOpacity="0.92"
-                              strokeWidth="0.9"
-                            />
-                            <text
-                              y="2.5"
-                              textAnchor="middle"
-                              className="fill-slate-400 font-mono text-[8px]"
-                            >
-                              {c.lnk.bandwidth.slice(0, 11)}
-                            </text>
-                          </g>
-                        )}
-                      </g>
-                    ))}
+                    {/* Layer 3 (TOP): Weathermap Throughput / Latency pills + Port Badges (ports always on top) */}
+                    {computedLinks.map((c) => {
+                      const latVal = showLatency ? c.lnk.latency_ms : null;
+                      const latText =
+                        latVal != null
+                          ? `${latVal < 10 ? latVal.toFixed(1) : Math.round(latVal)} ms`
+                          : '';
+                      const bwText = (c.lnk.bandwidth || '').slice(0, 11);
+                      const subText =
+                        bwText && latText ? `${bwText} · ${latText}` : latText || bwText;
+                      const hasTraffic =
+                        showLatency &&
+                        (c.lnk.rx_mbps != null || c.lnk.tx_mbps != null || Boolean(c.lnk.traffic_label));
+
+                      const fmtCompact = (mbps: number | null | undefined): string => {
+                        const v = mbps ?? 0;
+                        if (v >= 1000) return `${(v / 1000).toFixed(2)} Gbps`;
+                        if (v >= 1) return `${v.toFixed(2)} Mbps`;
+                        const k = v * 1000;
+                        if (k >= 1) return `${k.toFixed(1)} kbps`;
+                        return `${Math.round(k * 1000)} bps`;
+                      };
+
+                      const rxLine = hasTraffic ? `↓ ${fmtCompact(c.lnk.rx_mbps)}` : '';
+                      const txLine = hasTraffic ? `↑ ${fmtCompact(c.lnk.tx_mbps)}` : '';
+                      const pillW = hasTraffic
+                        ? Math.max(86, Math.max(rxLine.length, txLine.length) * 5.7 + 16)
+                        : Math.max(58, subText.length * 5.4 + 14);
+                      const pillH = hasTraffic ? (latText ? 38 : 28) : 18;
+
+                      // On horizontal links, float the traffic pill above the wire with a tiny pointer tick so it NEVER hides Gig0/0 / Gig1/0!
+                      const isHorizontal = Math.abs(c.tx - c.sx) / Math.max(c.dist, 1) > 0.65;
+                      const pillX = c.mx;
+                      const pillY = hasTraffic && isHorizontal ? c.my - 27 : c.my;
+
+                      const latColor =
+                        c.lnk.status === 'DOWN'
+                          ? '#fb7185'
+                          : latVal == null
+                          ? '#94a3b8'
+                          : latVal > 500
+                          ? '#fbbf24'
+                          : latVal > 120
+                          ? '#38bdf8'
+                          : '#4ade80';
+                      return (
+                        <g key={`lbls-${c.lnk.id}`}>
+                          {(hasTraffic || subText) && c.dist > 115 && (
+                            <g className="pointer-events-none">
+                              {hasTraffic && isHorizontal && (
+                                <line
+                                  x1={pillX}
+                                  y1={pillY + pillH / 2}
+                                  x2={c.mx}
+                                  y2={c.my}
+                                  stroke="#10b981"
+                                  strokeOpacity="0.55"
+                                  strokeWidth="1"
+                                  strokeDasharray="2 2"
+                                />
+                              )}
+                              <g transform={`translate(${pillX}, ${pillY})`}>
+                                {hasTraffic ? (
+                                  <>
+                                    <rect
+                                      x={-pillW / 2}
+                                      y={-pillH / 2}
+                                      width={pillW}
+                                      height={pillH}
+                                      rx="6"
+                                      fill="#0b1220"
+                                      fillOpacity="0.96"
+                                      stroke="#10b981"
+                                      strokeOpacity="0.7"
+                                      strokeWidth="1"
+                                    />
+                                    <text
+                                      y={latText ? '-7.5' : '-2.5'}
+                                      textAnchor="middle"
+                                      fill="#4ade80"
+                                      className="font-mono text-[9.2px] font-bold"
+                                    >
+                                      {rxLine}
+                                    </text>
+                                    <text
+                                      y={latText ? '3.5' : '8.5'}
+                                      textAnchor="middle"
+                                      fill="#38bdf8"
+                                      className="font-mono text-[9.2px] font-bold"
+                                    >
+                                      {txLine}
+                                    </text>
+                                    {latText && (
+                                      <text
+                                        y="14"
+                                        textAnchor="middle"
+                                        fill={latColor}
+                                        className="font-mono text-[7.8px] font-semibold"
+                                      >
+                                        {latText}
+                                      </text>
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    <rect
+                                      x={-pillW / 2}
+                                      y="-9"
+                                      width={pillW}
+                                      height="18"
+                                      rx="5"
+                                      fill="#0b1220"
+                                      fillOpacity="0.94"
+                                      stroke="#334155"
+                                      strokeWidth="1"
+                                    />
+                                    <text
+                                      y="3.2"
+                                      textAnchor="middle"
+                                      fill={latText ? latColor : '#cbd5e1'}
+                                      className="font-mono text-[8.8px] font-bold"
+                                    >
+                                      {subText}
+                                    </text>
+                                  </>
+                                )}
+                              </g>
+                            </g>
+                          )}
+                          {renderPortPill(c.spx, c.spy, c.srcPort, c.color, `sp-${c.lnk.id}`)}
+                          {renderPortPill(c.tpx, c.tpy, c.dstPort, c.color, `tp-${c.lnk.id}`)}
+                        </g>
+                      );
+                    })}
                     {/* Layer 4: GNS3/EVE-NG Marquee Selection Rectangle */}
                     {marquee && (
                       <rect
@@ -1341,6 +1913,39 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
                       <Play className="h-3.5 w-3.5" /> Check
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    disabled={syncingSnmpId === selectedNode.id}
+                    onClick={async () => {
+                      setSyncingSnmpId(selectedNode.id);
+                      setExportMsg(null);
+                      try {
+                        const res = await api.syncHostSnmpTraffic(selectedNode.id);
+                        setExportMsg({
+                          ok: true,
+                          text: `Débit SNMP activé sur ${res.host_name} : ${res.created_count} interface(s) ajoutée(s) (${res.interfaces_found} trouvées). Le débit Rx/Tx apparaîtra sur les liens d'ici ~20s.`,
+                        });
+                        await load();
+                        onRefreshGlobal();
+                      } catch (err) {
+                        setExportMsg({
+                          ok: false,
+                          text:
+                            err instanceof Error
+                              ? err.message
+                              : "Impossible d'interroger SNMP sur cet équipement",
+                        });
+                      } finally {
+                        setSyncingSnmpId(null);
+                      }
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
+                  >
+                    <Activity className="h-3.5 w-3.5" />
+                    {syncingSnmpId === selectedNode.id
+                      ? 'Scan SNMP en cours...'
+                      : 'Activer débit réel SNMP (Rx/Tx)'}
+                  </button>
                   {selectedNode.ssh_credential_id ? (
                     <button
                       type="button"
@@ -1500,6 +2105,18 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
                               {lnk.label || `${lnk.source_port || ''} ↔ ${lnk.target_port || ''}`}{' '}
                               {lnk.bandwidth ? `• ${lnk.bandwidth}` : ''}
                             </div>
+                            {(lnk.traffic_label || lnk.latency_ms != null) && (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                                {lnk.traffic_label && (
+                                  <span className="font-semibold text-emerald-400">
+                                    {lnk.traffic_label}
+                                  </span>
+                                )}
+                                {lnk.latency_ms != null && (
+                                  <span className="text-sky-400">{lnk.latency_ms} ms</span>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <button
                             onClick={async () => {

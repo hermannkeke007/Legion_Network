@@ -258,6 +258,17 @@ CREATE TABLE IF NOT EXISTS topology_edges (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS topology_zones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL DEFAULT 'Zone Réseau',
+    color TEXT NOT NULL DEFAULT 'sky',
+    x REAL NOT NULL DEFAULT 120,
+    y REAL NOT NULL DEFAULT 80,
+    width REAL NOT NULL DEFAULT 300,
+    height REAL NOT NULL DEFAULT 200,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS config_backups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     host_id INTEGER,

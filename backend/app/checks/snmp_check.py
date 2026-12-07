@@ -11,6 +11,92 @@ from typing import Any, Optional
 
 from . import CheckOutcome, evaluate_thresholds
 
+# In-memory counter cache for real-time SNMP interface throughput (Rx/Tx bps delta)
+# Key: (host_address, oid) -> (monotonic_ts, raw_octet_counter)
+_SNMP_COUNTER_CACHE: dict[tuple[str, str], tuple[float, int]] = {}
+
+_IF_OCTET_PREFIXES = (
+    "1.3.6.1.2.1.2.2.1.10.",    # ifInOctets (32-bit)
+    "1.3.6.1.2.1.2.2.1.16.",    # ifOutOctets (32-bit)
+    "1.3.6.1.2.1.31.1.1.1.6.",  # ifHCInOctets (64-bit)
+    "1.3.6.1.2.1.31.1.1.1.10.", # ifHCOutOctets (64-bit)
+)
+
+
+def format_rate_mbps(mbps: float) -> str:
+    """Format a throughput value (in Mbps) cleanly as bps / kbps / Mbps / Gbps."""
+    if mbps >= 1000.0:
+        return f"{mbps / 1000.0:.2f} Gbps"
+    if mbps >= 1.0:
+        return f"{mbps:.2f} Mbps"
+    kbps = mbps * 1000.0
+    if kbps >= 1.0:
+        return f"{kbps:.1f} kbps"
+    return f"{int(round(kbps * 1000.0))} bps"
+
+
+def _compute_rate_mbps(address: str, oid: str, raw_val: int, is_64bit: bool) -> Optional[float]:
+    now_m = time.monotonic()
+    key = (address, oid)
+    prev = _SNMP_COUNTER_CACHE.get(key)
+    _SNMP_COUNTER_CACHE[key] = (now_m, raw_val)
+    if not prev:
+        return None
+    prev_ts, prev_val = prev
+    dt = now_m - prev_ts
+    if dt < 0.5:
+        return None
+    if raw_val >= prev_val:
+        delta = raw_val - prev_val
+    else:
+        # Handle 32-bit or 64-bit counter wraparound
+        modulus = (1 << 64) if is_64bit else (1 << 32)
+        delta = (modulus - prev_val) + raw_val
+    return round((delta * 8.0) / dt / 1_000_000.0, 6)
+
+
+async def _fetch_interface_octets(
+    address: str,
+    if_index: str,
+    community: str,
+    port: int,
+    version: str,
+    timeout: float,
+) -> tuple[Optional[int], Optional[int], bool]:
+    """Fetch (in_octets, out_octets, is_64bit), preferring 64-bit HC counters on SNMP v2c."""
+    if version != "1":
+        hc_in_oid = f"1.3.6.1.2.1.31.1.1.1.6.{if_index}"
+        hc_out_oid = f"1.3.6.1.2.1.31.1.1.1.10.{if_index}"
+        try:
+            r_in, r_out = await asyncio.gather(
+                snmp_get(address, hc_in_oid, community=community, port=port, version=version, timeout=timeout),
+                snmp_get(address, hc_out_oid, community=community, port=port, version=version, timeout=timeout),
+            )
+            vb_in = r_in["varbinds"][0] if r_in.get("varbinds") else None
+            vb_out = r_out["varbinds"][0] if r_out.get("varbinds") else None
+            if (
+                vb_in
+                and vb_out
+                and isinstance(vb_in.get("value"), int)
+                and isinstance(vb_out.get("value"), int)
+            ):
+                return int(vb_in["value"]), int(vb_out["value"]), True
+        except Exception:
+            pass
+
+    # Fallback to standard 32-bit IF-MIB counters
+    in_oid = f"1.3.6.1.2.1.2.2.1.10.{if_index}"
+    out_oid = f"1.3.6.1.2.1.2.2.1.16.{if_index}"
+    r_in, r_out = await asyncio.gather(
+        snmp_get(address, in_oid, community=community, port=port, version=version, timeout=timeout),
+        snmp_get(address, out_oid, community=community, port=port, version=version, timeout=timeout),
+    )
+    vb_in = r_in["varbinds"][0] if r_in.get("varbinds") else None
+    vb_out = r_out["varbinds"][0] if r_out.get("varbinds") else None
+    in_v = int(vb_in["value"]) if vb_in and isinstance(vb_in.get("value"), int) else None
+    out_v = int(vb_out["value"]) if vb_out and isinstance(vb_out.get("value"), int) else None
+    return in_v, out_v, False
+
 # Common SNMP OID presets for Network Engineers (Cisco, FortiGate, MIB-II, Linux)
 SNMP_PRESETS: list[dict[str, Any]] = [
     {
@@ -388,6 +474,66 @@ async def run_snmp_check(
 
     t0 = time.perf_counter()
     try:
+        # Real-time Interface Throughput mode (Rx / Tx Mbps via IF-MIB counter delta)
+        if_index = str(config.get("if_index") or "").strip()
+        is_iface_traffic = config.get("mode") == "interface_traffic" or oid.startswith(_IF_OCTET_PREFIXES)
+        if is_iface_traffic:
+            if not if_index and oid.startswith(_IF_OCTET_PREFIXES):
+                if_index = oid.rsplit(".", 1)[-1]
+            if if_index.isdigit():
+                in_oct, out_oct, is_64 = await _fetch_interface_octets(
+                    address, if_index, community, port, version, timeout
+                )
+                elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+                if in_oct is None and out_oct is None:
+                    return CheckOutcome(
+                        status="UNKNOWN",
+                        output=f"SNMP UNKNOWN - Aucun compteur d'octets pour l'interface #{if_index}",
+                        metric_value=None,
+                        unit="Mbps",
+                        duration_ms=elapsed_ms,
+                    )
+                in_key_oid = f"if_in_{if_index}"
+                out_key_oid = f"if_out_{if_index}"
+                rx_mbps = _compute_rate_mbps(address, in_key_oid, in_oct, is_64) if in_oct is not None else None
+                tx_mbps = _compute_rate_mbps(address, out_key_oid, out_oct, is_64) if out_oct is not None else None
+                iface_name = str(config.get("interface_name") or label)
+
+                if rx_mbps is None and tx_mbps is None:
+                    return CheckOutcome(
+                        status="OK",
+                        output=f"SNMP OK - {iface_name} : initialisation compteur (débit réel au prochain check)",
+                        metric_value=0.0,
+                        unit="Mbps",
+                        duration_ms=elapsed_ms,
+                        perfdata={
+                            "interface": iface_name,
+                            "if_index": if_index,
+                            "rx_mbps": 0.0,
+                            "tx_mbps": 0.0,
+                            "total_mbps": 0.0,
+                        },
+                    )
+
+                rx_v = rx_mbps or 0.0
+                tx_v = tx_mbps or 0.0
+                total_v = round(rx_v + tx_v, 3)
+                status = evaluate_thresholds(total_v, warning_threshold, critical_threshold)
+                return CheckOutcome(
+                    status=status,
+                    output=f"SNMP {status} - {iface_name} : Rx {format_rate_mbps(rx_v)} | Tx {format_rate_mbps(tx_v)}",
+                    metric_value=total_v,
+                    unit="Mbps",
+                    duration_ms=elapsed_ms,
+                    perfdata={
+                        "interface": iface_name,
+                        "if_index": if_index,
+                        "rx_mbps": round(rx_v, 6),
+                        "tx_mbps": round(tx_v, 6),
+                        "total_mbps": total_v,
+                    },
+                )
+
         parsed = await snmp_get(address, oid, community=community, port=port, version=version, timeout=timeout)
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
         if parsed["error_status"] != 0:

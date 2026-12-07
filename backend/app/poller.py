@@ -84,7 +84,7 @@ class PollerEngine:
                 break
             except Exception:
                 pass
-            await asyncio.sleep(3.0)
+            await asyncio.sleep(1.0)
 
     async def _sync_downtimes(self) -> None:
         now_s = utc_now_str()

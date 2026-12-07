@@ -416,11 +416,26 @@ export interface TopologyLink {
   label: string;
   bandwidth: string;
   status: string;
+  latency_ms?: number | null;
+  rx_mbps?: number | null;
+  tx_mbps?: number | null;
+  traffic_label?: string | null;
+}
+
+export interface TopologyZone {
+  id: number;
+  label: string;
+  color: 'sky' | 'emerald' | 'amber' | 'rose' | 'violet' | 'slate';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface TopologyData {
   nodes: TopologyNode[];
   links: TopologyLink[];
+  zones?: TopologyZone[];
 }
 
 export interface ConfigBackup {

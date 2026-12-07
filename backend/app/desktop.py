@@ -236,6 +236,8 @@ def main() -> None:
             ext = Path(safe_name).suffix.lower()
             if ext == ".csv":
                 file_types = ("Fichiers CSV (*.csv)", "Tous les fichiers (*.*)")
+            elif ext == ".svg":
+                file_types = ("Images SVG (*.svg)", "Tous les fichiers (*.*)")
             elif ext == ".cfg":
                 file_types = ("Configurations (*.cfg;*.txt)", "Tous les fichiers (*.*)")
             else:
@@ -277,6 +279,8 @@ def main() -> None:
             ext = Path(safe_name).suffix.lower()
             if ext == ".pdf":
                 file_types = ("Fichiers PDF (*.pdf)", "Tous les fichiers (*.*)")
+            elif ext == ".png":
+                file_types = ("Images PNG (*.png)", "Tous les fichiers (*.*)")
             else:
                 file_types = ("Tous les fichiers (*.*)",)
 
