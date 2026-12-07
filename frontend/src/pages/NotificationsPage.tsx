@@ -154,21 +154,29 @@ export const NotificationsPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-slate-400">Utilisateur SMTP</label>
+                <label className="mb-1 block text-slate-400">Utilisateur SMTP (ex: ton.email@gmail.com)</label>
                 <input
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
+                  placeholder="ton.email@gmail.com"
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-slate-400">Mot de passe</label>
+                <label className="mb-1 block text-slate-400">Mot de passe (ou App Password 16 car.)</label>
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
+                  placeholder="xxxx xxxx xxxx xxxx"
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
                 />
+              </div>
+              <div className="md:col-span-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                <strong>Astuce Gmail :</strong> utilise <code className="font-mono">smtp.gmail.com</code> (port{' '}
+                <code className="font-mono">587</code> ou <code className="font-mono">465</code>), ton adresse Gmail complète en{' '}
+                <em>Utilisateur SMTP</em> et un <strong>Mot de passe d'application Google</strong> (16 caractères, généré dans
+                Sécurité du compte Google → Validation en 2 étapes → Mots de passe des applications).
               </div>
             </div>
           ) : (
