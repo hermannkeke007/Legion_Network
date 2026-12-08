@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .database import init_db
 from .poller import poller
-from .routers import auth, backups, discovery, hosts, incidents, inventory, notifications, overview, services, sla, ssh, tools, topology
+from .routers import auth, backups, discovery, hosts, incidents, inventory, notifications, overview, services, sla, ssh, system_backup, tools, topology
 from .scheduler import scheduler
 from .seed import seed_if_empty
 from .syslog_server import syslog_server
@@ -111,6 +111,7 @@ app.include_router(topology.router)
 app.include_router(backups.router)
 app.include_router(tools.router)
 app.include_router(inventory.router)
+app.include_router(system_backup.router)
 
 
 @app.websocket("/ws")

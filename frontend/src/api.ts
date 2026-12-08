@@ -483,4 +483,20 @@ export const api = {
       '/api/inventory/scan',
       { method: 'POST' }
     ),
+
+  // 1-click System Backup & Restore (.zip / encrypted .legionbak)
+  restoreSystemBackup: (filename: string, zip_base64: string, decrypt_password = '') =>
+    request<{
+      restored: boolean;
+      was_encrypted?: boolean;
+      has_vault_key: boolean;
+      hosts_count: number;
+      services_count: number;
+      links_count: number;
+      zones_count: number;
+      channels_count: number;
+    }>('/api/system/restore', {
+      method: 'POST',
+      body: JSON.stringify({ filename, zip_base64, decrypt_password }),
+    }),
 };

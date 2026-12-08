@@ -6,6 +6,7 @@ import {
   BarChart3,
   Bell,
   Compass,
+  DatabaseBackup,
   HardDrive,
   LayoutDashboard,
   Map as MapIcon,
@@ -21,6 +22,7 @@ import type { Host, OverviewData, Service } from './types';
 import { HostModal, ServiceModal } from './components/Modals';
 import { LoginScreen, SecurityModal } from './components/AuthOverlay';
 import { ServiceDrawer } from './components/ServiceDrawer';
+import { SystemBackupModal } from './components/SystemBackupModal';
 import { TopBar } from './components/TopBar';
 import { AutomationPage } from './pages/AutomationPage';
 import { BackupsPage } from './pages/BackupsPage';
@@ -84,6 +86,7 @@ export default function App() {
   const [authenticated, setAuthenticated] = useState(true);
   const [authUser, setAuthUser] = useState('admin');
   const [showSecurityModal, setShowSecurityModal] = useState(false);
+  const [showSystemBackup, setShowSystemBackup] = useState(false);
   const prevAlertCountRef = useRef<number | null>(null);
 
   const playAlertChime = useCallback(() => {
@@ -350,6 +353,13 @@ export default function App() {
         <div className="border-t border-slate-800 p-3.5 text-[11px] text-slate-500">
           <div className="font-medium text-slate-400">Moteur Legion_Network v1.0</div>
           <div className="mt-0.5">Ping • TCP • HTTP • SNMP v2c</div>
+          <button
+            type="button"
+            onClick={() => setShowSystemBackup(true)}
+            className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20"
+          >
+            <DatabaseBackup className="h-3.5 w-3.5" /> Backup / Restore .zip
+          </button>
           {isDesktopApp && (
             <button
               onClick={quitDesktopApp}
@@ -393,6 +403,15 @@ export default function App() {
               localStorage.removeItem('legion_auth_token');
               setShowSecurityModal(false);
               setAuthenticated(false);
+            }}
+          />
+        )}
+
+        {showSystemBackup && (
+          <SystemBackupModal
+            onClose={() => setShowSystemBackup(false)}
+            onRestored={() => {
+              refreshAll();
             }}
           />
         )}

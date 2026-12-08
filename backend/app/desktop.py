@@ -281,6 +281,10 @@ def main() -> None:
                 file_types = ("Fichiers PDF (*.pdf)", "Tous les fichiers (*.*)")
             elif ext == ".png":
                 file_types = ("Images PNG (*.png)", "Tous les fichiers (*.*)")
+            elif ext == ".zip":
+                file_types = ("Archives ZIP (*.zip)", "Tous les fichiers (*.*)")
+            elif ext == ".legionbak":
+                file_types = ("Sauvegarde chiffrée Legion (*.legionbak)", "Tous les fichiers (*.*)")
             else:
                 file_types = ("Tous les fichiers (*.*)",)
 
