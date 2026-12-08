@@ -81,6 +81,41 @@ def _store_backup(
     return dict(row)
 
 
+class BackupScheduleUpdate(BaseModel):
+    enabled: bool = False
+    hour: int = Field(default=2, ge=0, le=23)
+    minute: int = Field(default=0, ge=0, le=59)
+    command: str = Field(default="show running-config", max_length=200)
+    alert_on_drift: bool = True
+
+
+@router.get("/schedule")
+async def read_backup_schedule() -> dict:
+    from ..scheduler import get_backup_schedule
+    return get_backup_schedule()
+
+
+@router.put("/schedule")
+async def update_backup_schedule(payload: BackupScheduleUpdate) -> dict:
+    from ..scheduler import save_backup_schedule
+    return save_backup_schedule(payload.model_dump())
+
+
+@router.post("/run-scheduled-now")
+async def trigger_scheduled_backup_now() -> dict:
+    from ..scheduler import get_backup_schedule, run_scheduled_config_backups, save_backup_schedule
+    cfg = get_backup_schedule()
+    res = await run_scheduled_config_backups(
+        command=str(cfg.get("command") or "show running-config"),
+        alert_on_drift=bool(cfg.get("alert_on_drift", True)),
+    )
+    save_backup_schedule({
+        "last_run_at": utc_now_str(),
+        "last_status": f"OK ({res['success_count']}/{res['total']} sauvegardés, {res['drift_count']} dérive(s))",
+    })
+    return res
+
+
 @router.get("")
 async def list_backups(host_id: Optional[int] = None, limit: int = 120) -> list[dict]:
     with db_session() as conn:

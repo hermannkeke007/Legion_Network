@@ -1,0 +1,18 @@
+services:
+  legion-network:
+    build: .
+    container_name: legion-network
+    restart: unless-stopped
+    # Sur Linux / Proxmox / Raspberry Pi : décommente "network_mode: host" (recommandé pour Ping, ARP & Syslog LAN)
+    # et commente la section "ports:" ci-dessous.
+    # network_mode: host
+    ports:
+      - "8000:8000"
+      - "1514:1514/udp"
+    cap_add:
+      - NET_RAW
+    environment:
+      - TZ=Africa/Abidjan
+      - NETPULSE_DEMO_SEED=0
+    volumes:
+      - ./backend/data:/app/backend/data

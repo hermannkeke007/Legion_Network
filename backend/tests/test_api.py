@@ -171,7 +171,15 @@ def test_sla_and_notifications(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
             csv_resp = await client.get("/api/sla/export.csv?period_hours=24")
             assert csv_resp.status_code == 200
-            assert "Availability (%)" in csv_resp.text
+            assert "Disponibilité (%)" in csv_resp.text
+
+            pdf_resp = await client.get("/api/sla/export.pdf?period_hours=24")
+            assert pdf_resp.status_code == 200
+            assert pdf_resp.content.startswith(b"%PDF-1.4")
+
+            auth_st = await client.get("/api/auth/status")
+            assert auth_st.status_code == 200
+            assert auth_st.json()["enabled"] is False
 
             ch = await client.post(
                 "/api/notifications/channels",

@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
   Archive,
+  CalendarClock,
   CheckCircle2,
   Download,
   FileDiff,
   FileText,
   Loader2,
   Plus,
+  Save,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
@@ -39,6 +41,60 @@ export const BackupsPage: React.FC<BackupsPageProps> = ({ hosts }) => {
   const [manualHostId, setManualHostId] = useState<number>(0);
   const [manualName, setManualName] = useState('');
   const [manualConfig, setManualConfig] = useState('');
+
+  // Nightly Config Backup & Drift Alert Schedule
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [schedEnabled, setSchedEnabled] = useState(false);
+  const [schedHour, setSchedHour] = useState(2);
+  const [schedDriftAlert, setSchedDriftAlert] = useState(true);
+  const [schedLastStatus, setSchedLastStatus] = useState('');
+
+  useEffect(() => {
+    api.getBackupSchedule().then((s) => {
+      setSchedEnabled(Boolean(s.enabled));
+      setSchedHour(Number(s.hour ?? 2));
+      setSchedDriftAlert(Boolean(s.alert_on_drift ?? true));
+      setSchedLastStatus(s.last_status ? `${s.last_status} (${s.last_run_at || ''})` : '');
+    }).catch(() => {});
+  }, []);
+
+  const handleSaveBackupSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.updateBackupSchedule({
+        enabled: schedEnabled,
+        hour: schedHour,
+        minute: 0,
+        command: 'show running-config',
+        alert_on_drift: schedDriftAlert,
+      });
+      setBanner(
+        schedEnabled
+          ? `Sauvegarde automatique activée chaque nuit à ${String(schedHour).padStart(2, '0')}h00${schedDriftAlert ? ' avec alerte Config Drift.' : '.'}`
+          : 'Sauvegarde automatique désactivée.'
+      );
+      setShowSchedule(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur planification');
+    }
+  };
+
+  const handleRunDriftCheckNow = async () => {
+    setRunning(true);
+    setBanner('');
+    setError('');
+    try {
+      const res = await api.runScheduledBackupNow();
+      setBanner(
+        `Sauvegarde auto terminée : ${res.success_count}/${res.total} routeur(s) sauvegardé(s), ${res.drift_count} dérive(s) détectée(s).`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Échec sauvegarde auto');
+    } finally {
+      setRunning(false);
+    }
+  };
 
   const load = async () => {
     const [bks, creds] = await Promise.all([
@@ -169,6 +225,19 @@ export const BackupsPage: React.FC<BackupsPageProps> = ({ hosts }) => {
           )}
 
           <button
+            type="button"
+            onClick={() => setShowSchedule((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-medium ${
+              schedEnabled
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5" />
+            {schedEnabled ? `Auto ${String(schedHour).padStart(2, '0')}h` : 'Planifier & Drift'}
+          </button>
+
+          <button
             onClick={handleRunSshBackup}
             disabled={running || hosts.length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
@@ -191,6 +260,57 @@ export const BackupsPage: React.FC<BackupsPageProps> = ({ hosts }) => {
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{banner}</span>
         </div>
+      )}
+
+      {showSchedule && (
+        <form
+          onSubmit={handleSaveBackupSchedule}
+          className="flex flex-wrap items-center gap-3 rounded-xl border border-sky-500/35 bg-slate-900/90 p-4 text-xs"
+        >
+          <label className="flex items-center gap-2 font-semibold text-slate-200">
+            <input
+              type="checkbox"
+              checked={schedEnabled}
+              onChange={(e) => setSchedEnabled(e.target.checked)}
+            />
+            Sauvegarde auto quotidienne
+          </label>
+          <div className="flex items-center gap-1">
+            <span className="text-slate-400">à</span>
+            <input
+              type="number"
+              min={0}
+              max={23}
+              value={schedHour}
+              onChange={(e) => setSchedHour(Number(e.target.value))}
+              className="w-16 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100"
+            />
+            <span className="text-slate-400">h00</span>
+          </div>
+          <label className="flex items-center gap-2 text-amber-300">
+            <input
+              type="checkbox"
+              checked={schedDriftAlert}
+              onChange={(e) => setSchedDriftAlert(e.target.checked)}
+            />
+            Alerte e-mail en cas de dérive (Config Drift)
+          </label>
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+          >
+            <Save className="h-3.5 w-3.5" /> Enregistrer
+          </button>
+          <button
+            type="button"
+            disabled={running}
+            onClick={handleRunDriftCheckNow}
+            className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
+          >
+            Tester maintenant
+          </button>
+          {schedLastStatus && <span className="text-[11px] text-slate-400">Dernier run : {schedLastStatus}</span>}
+        </form>
       )}
       {error && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">

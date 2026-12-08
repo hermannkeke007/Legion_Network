@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileText, ShieldCheck } from 'lucide-react';
+import { CalendarClock, Download, FileText, Mail, Save, ShieldCheck } from 'lucide-react';
 import { api } from '../api';
-import type { SlaReport } from '../types';
+import type { NotificationChannel, SlaReport } from '../types';
 import { CheckTypeBadge, StatusBadge } from '../components/StatusBadge';
 
 export const SlaPage: React.FC<{ onSelectService: (id: number) => void }> = ({
@@ -10,12 +10,80 @@ export const SlaPage: React.FC<{ onSelectService: (id: number) => void }> = ({
   const [periodHours, setPeriodHours] = useState(24);
   const [slaTarget, setSlaTarget] = useState(99.5);
   const [report, setReport] = useState<SlaReport | null>(null);
-  const [exporting, setExporting] = useState<'csv' | 'pdf' | null>(null);
+  const [exporting, setExporting] = useState<'csv' | 'pdf' | 'email' | null>(null);
   const [exportMsg, setExportMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [emailChannels, setEmailChannels] = useState<NotificationChannel[]>([]);
+  const [schedEnabled, setSchedEnabled] = useState(false);
+  const [schedFreq, setSchedFreq] = useState<'daily' | 'weekly'>('weekly');
+  const [schedDay, setSchedDay] = useState(0);
+  const [schedHour, setSchedHour] = useState(8);
+  const [schedChannelId, setSchedChannelId] = useState<number>(0);
+  const [schedStatus, setSchedStatus] = useState('');
 
   useEffect(() => {
     api.getSla(periodHours, slaTarget).then(setReport).catch(() => {});
   }, [periodHours, slaTarget]);
+
+  useEffect(() => {
+    api.listChannels().then((chs) => setEmailChannels(chs.filter((c) => c.channel_type === 'email'))).catch(() => {});
+    api.getSlaSchedule().then((s) => {
+      setSchedEnabled(Boolean(s.enabled));
+      setSchedFreq(s.frequency || 'weekly');
+      setSchedDay(Number(s.day_of_week ?? 0));
+      setSchedHour(Number(s.hour ?? 8));
+      setSchedChannelId(Number(s.channel_id || 0));
+      setSchedStatus(s.last_status ? `${s.last_status} (${s.last_run_at || ''})` : '');
+    }).catch(() => {});
+  }, []);
+
+  const handleSendPdfEmail = async () => {
+    setExporting('email');
+    setExportMsg(null);
+    try {
+      const res = await api.sendSlaEmail({
+        period_hours: periodHours,
+        sla_target: slaTarget,
+        channel_id: schedChannelId || null,
+      });
+      setExportMsg({
+        ok: true,
+        text: `Rapport PDF envoyé par e-mail à ${res.to_email || res.channel_name} (${res.filename}).`,
+      });
+    } catch (err) {
+      setExportMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : "Échec de l'envoi par e-mail",
+      });
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleSaveSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.updateSlaSchedule({
+        enabled: schedEnabled,
+        frequency: schedFreq,
+        day_of_week: schedDay,
+        hour: schedHour,
+        minute: 0,
+        period_hours: periodHours,
+        sla_target: slaTarget,
+        channel_id: schedChannelId || null,
+      });
+      setExportMsg({
+        ok: true,
+        text: schedEnabled
+          ? `Envoi automatique PDF activé (${schedFreq === 'daily' ? 'tous les jours' : 'chaque semaine'} à ${String(schedHour).padStart(2, '0')}h00).`
+          : 'Envoi automatique PDF désactivé.',
+      });
+      setShowSchedule(false);
+    } catch (err) {
+      setExportMsg({ ok: false, text: err instanceof Error ? err.message : 'Erreur planification' });
+    }
+  };
 
   const exportUrl = `/api/sla/export.csv?period_hours=${periodHours}&sla_target=${slaTarget}`;
   const exportPdfUrl = `/api/sla/export.pdf?period_hours=${periodHours}&sla_target=${slaTarget}`;
@@ -184,8 +252,97 @@ export const SlaPage: React.FC<{ onSelectService: (id: number) => void }> = ({
           >
             <FileText className="h-3.5 w-3.5" /> {exporting === 'pdf' ? 'Export...' : 'Export PDF'}
           </button>
+
+          <button
+            type="button"
+            disabled={exporting !== null}
+            onClick={handleSendPdfEmail}
+            title="Envoyer immédiatement ce rapport SLA en pièce jointe PDF par e-mail"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+          >
+            <Mail className="h-3.5 w-3.5" /> {exporting === 'email' ? 'Envoi...' : 'Envoyer PDF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSchedule((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-medium ${
+              schedEnabled
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5" />
+            {schedEnabled ? 'Auto ON' : 'Planifier'}
+          </button>
         </div>
       </div>
+
+      {showSchedule && (
+        <form
+          onSubmit={handleSaveSchedule}
+          className="flex flex-wrap items-end gap-3 rounded-xl border border-sky-500/35 bg-slate-900/90 p-4 text-xs"
+        >
+          <label className="flex items-center gap-2 font-semibold text-slate-200">
+            <input
+              type="checkbox"
+              checked={schedEnabled}
+              onChange={(e) => setSchedEnabled(e.target.checked)}
+            />
+            Activer l'envoi automatique PDF par e-mail
+          </label>
+          <select
+            value={schedFreq}
+            onChange={(e) => setSchedFreq(e.target.value as 'daily' | 'weekly')}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+          >
+            <option value="weekly">Hebdomadaire</option>
+            <option value="daily">Quotidien</option>
+          </select>
+          {schedFreq === 'weekly' && (
+            <select
+              value={schedDay}
+              onChange={(e) => setSchedDay(Number(e.target.value))}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+            >
+              {['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'].map((d, i) => (
+                <option key={d} value={i}>{d}</option>
+              ))}
+            </select>
+          )}
+          <div className="flex items-center gap-1">
+            <span className="text-slate-400">à</span>
+            <input
+              type="number"
+              min={0}
+              max={23}
+              value={schedHour}
+              onChange={(e) => setSchedHour(Number(e.target.value))}
+              className="w-16 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-slate-100"
+            />
+            <span className="text-slate-400">h00</span>
+          </div>
+          {emailChannels.length > 0 && (
+            <select
+              value={schedChannelId}
+              onChange={(e) => setSchedChannelId(Number(e.target.value))}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
+            >
+              <option value={0}>Canal E-mail actif par défaut</option>
+              {emailChannels.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+          )}
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+          >
+            <Save className="h-3.5 w-3.5" /> Enregistrer
+          </button>
+          {schedStatus && <span className="text-[11px] text-slate-400">Dernier envoi : {schedStatus}</span>}
+        </form>
+      )}
 
       {exportMsg && (
         <div

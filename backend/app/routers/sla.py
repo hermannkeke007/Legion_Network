@@ -5,10 +5,14 @@ from __future__ import annotations
 import csv
 import io
 
-from fastapi import APIRouter, Query
+from typing import Literal, Optional
+
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, Field
 
 from ..pdf_report import build_sla_pdf
+from ..scheduler import get_sla_schedule, save_sla_schedule, send_sla_pdf_by_email
 from ..sla import compute_sla_report
 
 router = APIRouter(prefix="/api/sla", tags=["sla"])
@@ -70,3 +74,42 @@ async def export_sla_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="legion_network-sla-{period_hours}h.pdf"'},
     )
+
+
+class SlaEmailSendRequest(BaseModel):
+    period_hours: int = Field(default=24, ge=1, le=720)
+    sla_target: float = Field(default=99.5, ge=50.0, le=100.0)
+    channel_id: Optional[int] = None
+
+
+class SlaScheduleUpdate(BaseModel):
+    enabled: bool = False
+    frequency: Literal["daily", "weekly"] = "weekly"
+    day_of_week: int = Field(default=0, ge=0, le=6)
+    hour: int = Field(default=8, ge=0, le=23)
+    minute: int = Field(default=0, ge=0, le=59)
+    period_hours: int = Field(default=168, ge=1, le=720)
+    sla_target: float = Field(default=99.5, ge=50.0, le=100.0)
+    channel_id: Optional[int] = None
+
+
+@router.post("/send-email")
+async def send_sla_email_now(payload: SlaEmailSendRequest) -> dict:
+    try:
+        return await send_sla_pdf_by_email(
+            period_hours=payload.period_hours,
+            sla_target=payload.sla_target,
+            channel_id=payload.channel_id,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/schedule")
+async def read_sla_schedule() -> dict:
+    return get_sla_schedule()
+
+
+@router.put("/schedule")
+async def update_sla_schedule(payload: SlaScheduleUpdate) -> dict:
+    return save_sla_schedule(payload.model_dump())

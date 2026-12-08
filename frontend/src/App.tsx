@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
@@ -18,6 +18,7 @@ import {
 import { api } from './api';
 import type { Host, OverviewData, Service } from './types';
 import { HostModal, ServiceModal } from './components/Modals';
+import { LoginScreen, SecurityModal } from './components/AuthOverlay';
 import { ServiceDrawer } from './components/ServiceDrawer';
 import { TopBar } from './components/TopBar';
 import { AutomationPage } from './pages/AutomationPage';
@@ -72,6 +73,71 @@ export default function App() {
     const saved = localStorage.getItem('legion_theme');
     return saved === 'light' ? 'light' : 'dark';
   });
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('legion_sound_alerts') !== '0';
+  });
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authEnabled, setAuthEnabled] = useState(false);
+  const [authenticated, setAuthenticated] = useState(true);
+  const [authUser, setAuthUser] = useState('admin');
+  const [showSecurityModal, setShowSecurityModal] = useState(false);
+  const prevAlertCountRef = useRef<number | null>(null);
+
+  const playAlertChime = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      [660, 880].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.14);
+        gain.gain.setValueAtTime(0.08, now + i * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.14 + 0.2);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.14);
+        osc.stop(now + i * 0.14 + 0.22);
+      });
+    } catch {
+      // ignore audio autoplay restrictions
+    }
+  }, []);
+
+  const toggleSound = useCallback(() => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      localStorage.setItem('legion_sound_alerts', next ? '1' : '0');
+      if (next && 'Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  // Check optional auth state on startup and on any 401 event
+  useEffect(() => {
+    const checkAuth = () => {
+      api
+        .getAuthStatus()
+        .then((st) => {
+          setAuthEnabled(st.enabled);
+          setAuthenticated(st.authenticated);
+          if (st.username) setAuthUser(st.username);
+        })
+        .catch(() => {})
+        .finally(() => setAuthChecked(true));
+    };
+    checkAuth();
+    const onAuthRequired = () => {
+      setAuthEnabled(true);
+      setAuthenticated(false);
+    };
+    window.addEventListener('legion-auth-required', onAuthRequired);
+    return () => window.removeEventListener('legion-auth-required', onAuthRequired);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -133,12 +199,24 @@ export default function App() {
       setOverview(ov);
       setHosts(hs);
       setServices(svcs);
+
+      // Trigger subtle NOC chime + desktop toast when new CRITICAL / DOWN alert appears
+      const currCrit = (ov.hosts?.DOWN ?? 0) + (ov.services?.unhandled_critical ?? 0);
+      if (prevAlertCountRef.current !== null && currCrit > prevAlertCountRef.current && soundEnabled) {
+        playAlertChime();
+        if ('Notification' in window && Notification.permission === 'granted') {
+          new Notification('Legion_Network — Alerte Critique', {
+            body: `${ov.hosts?.DOWN ?? 0} hôte(s) DOWN · ${ov.services?.unhandled_critical ?? 0} service(s) CRITICAL`,
+          });
+        }
+      }
+      prevAlertCountRef.current = currCrit;
     } catch {
       // Keep last known data if backend temporarily restarts
     } finally {
       setRefreshing(false);
     }
-  }, []);
+  }, [soundEnabled, playAlertChime]);
 
   useEffect(() => {
     refreshAll();
@@ -207,6 +285,18 @@ export default function App() {
     setResourceFilter(status);
     setTab('resources');
   };
+
+  if (authChecked && authEnabled && !authenticated) {
+    return (
+      <LoginScreen
+        onAuthenticated={(u) => {
+          setAuthUser(u);
+          setAuthenticated(true);
+          refreshAll();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-slate-950 text-slate-100">
@@ -279,7 +369,29 @@ export default function App() {
           onQuickFilter={handleQuickFilter}
           theme={theme}
           onToggleTheme={toggleTheme}
+          soundEnabled={soundEnabled}
+          onToggleSound={toggleSound}
+          authEnabled={authEnabled}
+          onOpenSecurity={() => setShowSecurityModal(true)}
         />
+
+        {showSecurityModal && (
+          <SecurityModal
+            authEnabled={authEnabled}
+            currentUsername={authUser}
+            onClose={() => setShowSecurityModal(false)}
+            onAuthChanged={(en, u) => {
+              setAuthEnabled(en);
+              setAuthUser(u);
+              setAuthenticated(true);
+            }}
+            onLogout={() => {
+              localStorage.removeItem('legion_auth_token');
+              setShowSecurityModal(false);
+              setAuthenticated(false);
+            }}
+          />
+        )}
 
         {/* Mobile Nav */}
         <div className="flex gap-1 overflow-x-auto border-b border-slate-800 bg-slate-900/60 p-2 md:hidden">

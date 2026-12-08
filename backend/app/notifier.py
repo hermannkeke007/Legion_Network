@@ -372,6 +372,62 @@ def _send_email_sync(
             server.send_message(msg)
 
 
+def send_email_with_attachment_sync(
+    config: dict[str, Any],
+    subject: str,
+    plain_body: str,
+    html_body: str,
+    attachment_bytes: bytes,
+    attachment_filename: str,
+    maintype: str = "application",
+    subtype: str = "pdf",
+) -> None:
+    """Send a formatted HTML email with a binary attachment (e.g. SLA PDF report)."""
+    smtp_host = str(config.get("smtp_host") or "").strip()
+    smtp_port = int(config.get("smtp_port") or 587)
+    username = str(config.get("username") or "").strip()
+    password = str(config.get("password") or "").strip()
+    if "gmail.com" in smtp_host.lower() and len(password.replace(" ", "")) == 16:
+        password = password.replace(" ", "")
+    from_addr = str(config.get("from_email") or username or "legion-network@localhost").strip()
+    to_addr = str(config.get("to_email") or "").strip()
+    use_tls = bool(config.get("use_tls", True))
+
+    if not smtp_host or not to_addr:
+        raise ValueError("Le serveur SMTP et l'adresse destinataire (To) sont obligatoires.")
+    if "gmail.com" in smtp_host.lower() and (not username or not password):
+        raise ValueError("Gmail exige Utilisateur SMTP et Mot de passe d'application (16 car.).")
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = f"Legion_Network <{from_addr}>" if "@" in from_addr else from_addr
+    msg["To"] = to_addr
+    msg.set_content(plain_body)
+    msg.add_alternative(html_body, subtype="html")
+    msg.add_attachment(
+        attachment_bytes,
+        maintype=maintype,
+        subtype=subtype,
+        filename=attachment_filename,
+    )
+
+    if smtp_port == 465:
+        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
+            server.ehlo()
+            if username:
+                server.login(username, password)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+            server.ehlo()
+            if use_tls:
+                server.starttls()
+                server.ehlo()
+            if username:
+                server.login(username, password)
+            server.send_message(msg)
+
+
 async def dispatch_alert(
     host_name: str,
     service_name: str,

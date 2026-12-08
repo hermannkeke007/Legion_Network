@@ -26,11 +26,16 @@ import type {
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = localStorage.getItem('legion_auth_token') || '';
+  const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders, ...(init?.headers || {}) },
     ...init,
   });
   if (!res.ok) {
+    if (res.status === 401) {
+      window.dispatchEvent(new CustomEvent('legion-auth-required'));
+    }
     let msg = `HTTP ${res.status}`;
     try {
       const body = await res.json();
@@ -402,4 +407,68 @@ export const api = {
   stopSyslog: () => request('/api/syslog/stop', { method: 'POST' }),
   sendTestSyslog: () => request('/api/syslog/test', { method: 'POST' }),
   clearSyslog: () => request('/api/syslog', { method: 'DELETE' }),
+
+  // Update existing service thresholds & intervals
+  updateService: (serviceId: number, data: Record<string, unknown>) =>
+    request<Service>(`/api/services/${serviceId}`, { method: 'PUT', body: JSON.stringify(data) }),
+
+  // SLA Email & Recurring Schedule
+  sendSlaEmail: (data: { period_hours: number; sla_target: number; channel_id?: number | null }) =>
+    request<{ sent: boolean; channel_name: string; to_email: string; filename: string }>(
+      '/api/sla/send-email',
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+  getSlaSchedule: () =>
+    request<{
+      enabled: boolean;
+      frequency: 'daily' | 'weekly';
+      day_of_week: number;
+      hour: number;
+      minute: number;
+      period_hours: number;
+      sla_target: number;
+      channel_id: number | null;
+      last_run_at: string;
+      last_status: string;
+    }>('/api/sla/schedule'),
+  updateSlaSchedule: (data: Record<string, unknown>) =>
+    request('/api/sla/schedule', { method: 'PUT', body: JSON.stringify(data) }),
+
+  // Scheduled Config Backups & Drift Alerts
+  getBackupSchedule: () =>
+    request<{
+      enabled: boolean;
+      hour: number;
+      minute: number;
+      command: string;
+      alert_on_drift: boolean;
+      last_run_at: string;
+      last_status: string;
+    }>('/api/backups/schedule'),
+  updateBackupSchedule: (data: Record<string, unknown>) =>
+    request('/api/backups/schedule', { method: 'PUT', body: JSON.stringify(data) }),
+  runScheduledBackupNow: () =>
+    request<{ total: number; success_count: number; drift_count: number; results: Array<Record<string, unknown>> }>(
+      '/api/backups/run-scheduled-now',
+      { method: 'POST' }
+    ),
+
+  // Optional Login / Password Auth
+  getAuthStatus: () =>
+    request<{ enabled: boolean; authenticated: boolean; username: string }>('/api/auth/status'),
+  setupAuth: (username: string, password: string) =>
+    request<{ enabled: boolean; authenticated: boolean; username: string; token: string }>(
+      '/api/auth/setup',
+      { method: 'POST', body: JSON.stringify({ username, password }) }
+    ),
+  loginAuth: (username: string, password: string) =>
+    request<{ enabled: boolean; authenticated: boolean; username: string; token: string }>(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ username, password }) }
+    ),
+  disableAuth: (password: string) =>
+    request<{ enabled: boolean; authenticated: boolean }>('/api/auth/disable', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
 };

@@ -1,5 +1,18 @@
 import React from 'react';
-import { Activity, Moon, RefreshCw, Search, Server, Sun, Wifi, WifiOff } from 'lucide-react';
+import {
+  Activity,
+  Lock,
+  Moon,
+  RefreshCw,
+  Search,
+  Server,
+  Sun,
+  Unlock,
+  Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
 import type { OverviewData } from '../types';
 
 interface TopBarProps {
@@ -12,6 +25,10 @@ interface TopBarProps {
   onQuickFilter: (status: string) => void;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
+  authEnabled: boolean;
+  onOpenSecurity: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -24,6 +41,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onQuickFilter,
   theme,
   onToggleTheme,
+  soundEnabled,
+  onToggleSound,
+  authEnabled,
+  onOpenSecurity,
 }) => {
   const hosts = overview?.hosts;
   const svcs = overview?.services;
@@ -123,6 +144,30 @@ export const TopBar: React.FC<TopBarProps> = ({
           {wsConnected ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
           <span className="hidden sm:inline">{wsConnected ? 'Live' : 'Sync'}</span>
         </span>
+
+        <button
+          onClick={onToggleSound}
+          title={soundEnabled ? 'Alertes sonores & bureau actives (cliquer pour couper)' : 'Alertes sonores coupées (cliquer pour activer)'}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+            soundEnabled
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
+              : 'border-slate-800 bg-slate-900 text-slate-500 hover:text-slate-300'
+          }`}
+        >
+          {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+        </button>
+
+        <button
+          onClick={onOpenSecurity}
+          title={authEnabled ? 'Sécurité activée (mot de passe requis)' : 'Sécurité : cliquer pour protéger par mot de passe'}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+            authEnabled
+              ? 'border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+          }`}
+        >
+          {authEnabled ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+        </button>
 
         <button
           onClick={onToggleTheme}

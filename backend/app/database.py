@@ -269,6 +269,12 @@ CREATE TABLE IF NOT EXISTS topology_zones (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS config_backups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     host_id INTEGER,

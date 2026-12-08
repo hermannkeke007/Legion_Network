@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   MessageSquarePlus,
   Play,
+  Save,
+  SlidersHorizontal,
   Trash2,
   Wrench,
   X,
@@ -33,6 +35,15 @@ export const ServiceDrawer: React.FC<ServiceDrawerProps> = ({ serviceId, onClose
   const [checking, setChecking] = useState(false);
   const [showAck, setShowAck] = useState(false);
   const [showDowntime, setShowDowntime] = useState(false);
+  const [showEditSettings, setShowEditSettings] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [editCheckInterval, setEditCheckInterval] = useState(30);
+  const [editRetryInterval, setEditRetryInterval] = useState(10);
+  const [editMaxAttempts, setEditMaxAttempts] = useState(3);
+  const [editWarn, setEditWarn] = useState('');
+  const [editCrit, setEditCrit] = useState('');
+  const [editUnit, setEditUnit] = useState('');
+  const [settingsMsg, setSettingsMsg] = useState('');
   const [commentText, setCommentText] = useState('');
 
   const load = async () => {
@@ -86,6 +97,43 @@ export const ServiceDrawer: React.FC<ServiceDrawerProps> = ({ serviceId, onClose
     setCommentText('');
     await load();
     onChanged();
+  };
+
+  const openSettingsEditor = () => {
+    if (!service) return;
+    setEditCheckInterval(service.check_interval || 30);
+    setEditRetryInterval(service.retry_interval || 10);
+    setEditMaxAttempts(service.max_check_attempts || 3);
+    setEditWarn(service.warning_threshold != null ? String(service.warning_threshold) : '');
+    setEditCrit(service.critical_threshold != null ? String(service.critical_threshold) : '');
+    setEditUnit(service.unit || '');
+    setSettingsMsg('');
+    setShowEditSettings((v) => !v);
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!service) return;
+    setSavingSettings(true);
+    setSettingsMsg('');
+    try {
+      await api.updateService(service.id, {
+        check_interval: Math.max(2, Number(editCheckInterval) || 30),
+        retry_interval: Math.max(2, Number(editRetryInterval) || 10),
+        max_check_attempts: Math.max(1, Math.min(10, Number(editMaxAttempts) || 3)),
+        warning_threshold: editWarn.trim() === '' ? null : Number(editWarn),
+        critical_threshold: editCrit.trim() === '' ? null : Number(editCrit),
+        unit: editUnit.trim(),
+      });
+      setShowEditSettings(false);
+      setSettingsMsg('Délais & seuils enregistrés.');
+      await load();
+      onChanged();
+    } catch (err) {
+      setSettingsMsg(err instanceof Error ? err.message : 'Erreur de sauvegarde');
+    } finally {
+      setSavingSettings(false);
+    }
   };
 
   const handleDelete = async () => {
@@ -165,6 +213,18 @@ export const ServiceDrawer: React.FC<ServiceDrawerProps> = ({ serviceId, onClose
           <Wrench className="h-3.5 w-3.5" /> Downtime
         </button>
 
+        <button
+          type="button"
+          onClick={openSettingsEditor}
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-medium ${
+            showEditSettings
+              ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+              : 'border-slate-700 bg-slate-800 text-slate-200 hover:border-sky-500/40 hover:text-sky-300'
+          }`}
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" /> Seuils & Délais
+        </button>
+
         {isSim && (
           <div className="ml-auto flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1">
             <Zap className="h-3 w-3 text-amber-400" />
@@ -198,6 +258,103 @@ export const ServiceDrawer: React.FC<ServiceDrawerProps> = ({ serviceId, onClose
           <Trash2 className="h-3.5 w-3.5" />
         </button>
       </div>
+
+      {settingsMsg && (
+        <div className="border-b border-emerald-500/30 bg-emerald-500/10 px-5 py-2 text-xs text-emerald-300">
+          {settingsMsg}
+        </div>
+      )}
+
+      {showEditSettings && (
+        <form
+          onSubmit={handleSaveSettings}
+          className="space-y-3 border-b border-slate-800 bg-slate-950/90 px-5 py-3.5 text-xs"
+        >
+          <div className="font-semibold text-sky-300">Modifier les seuils & délais de la sonde</div>
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-400">Intervalle normal (s)</label>
+              <input
+                type="number"
+                min={2}
+                max={3600}
+                value={editCheckInterval}
+                onChange={(e) => setEditCheckInterval(Number(e.target.value))}
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-400">Retry si erreur (s)</label>
+              <input
+                type="number"
+                min={2}
+                max={600}
+                value={editRetryInterval}
+                onChange={(e) => setEditRetryInterval(Number(e.target.value))}
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-400">Tentatives (SOFT→HARD)</label>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={editMaxAttempts}
+                onChange={(e) => setEditMaxAttempts(Number(e.target.value))}
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-amber-400">Seuil Warning</label>
+              <input
+                type="number"
+                step="any"
+                value={editWarn}
+                onChange={(e) => setEditWarn(e.target.value)}
+                placeholder="Vide = aucun"
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-rose-400">Seuil Critical</label>
+              <input
+                type="number"
+                step="any"
+                value={editCrit}
+                onChange={(e) => setEditCrit(e.target.value)}
+                placeholder="Vide = aucun"
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-400">Unité</label>
+              <input
+                value={editUnit}
+                onChange={(e) => setEditUnit(e.target.value)}
+                placeholder="ms, %, Mbps..."
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowEditSettings(false)}
+              className="rounded border border-slate-700 px-3 py-1 text-slate-400 hover:text-white"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={savingSettings}
+              className="inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" /> {savingSettings ? 'Enregistrement...' : 'Enregistrer'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Body */}
       <div className="flex-1 space-y-5 overflow-y-auto p-5">

@@ -7,14 +7,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .database import init_db
 from .poller import poller
-from .routers import backups, discovery, hosts, incidents, notifications, overview, services, sla, ssh, tools, topology
+from .routers import auth, backups, discovery, hosts, incidents, notifications, overview, services, sla, ssh, tools, topology
+from .scheduler import scheduler
 from .seed import seed_if_empty
 from .syslog_server import syslog_server
 
@@ -53,11 +54,13 @@ async def lifespan(_app: FastAPI):
     syslog_server.set_broadcaster(ws_manager.broadcast)
     if os.environ.get("NETPULSE_DISABLE_POLLER") != "1":
         poller.start()
+        scheduler.start()
         try:
             await syslog_server.start(port=1514)
         except Exception:
             pass
     yield
+    await scheduler.stop()
     await syslog_server.stop()
     await poller.stop()
 
@@ -77,6 +80,25 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def optional_auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if (
+        path.startswith("/api/")
+        and path != "/api/health"
+        and not path.startswith("/api/auth/")
+        and auth.is_auth_enabled()
+    ):
+        hdr = request.headers.get("Authorization", "")
+        token = hdr[7:].strip() if hdr.startswith("Bearer ") else request.query_params.get("token", "")
+        ok, _ = auth.verify_auth_token(token)
+        if not ok:
+            return JSONResponse(status_code=401, content={"detail": "Authentification requise"})
+    return await call_next(request)
+
+
+app.include_router(auth.router)
 app.include_router(overview.router)
 app.include_router(hosts.router)
 app.include_router(services.router)

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Filter,
   Mail,
+  Pencil,
   Plus,
   Save,
   Send,
@@ -20,6 +21,7 @@ export const NotificationsPage: React.FC = () => {
   const [logs, setLogs] = useState<NotificationLog[]>([]);
   const [services, setServices] = useState<Service[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [editingChannelId, setEditingChannelId] = useState<number | null>(null);
 
   // Create form state
   const [name, setName] = useState('');
@@ -79,33 +81,91 @@ export const NotificationsPage: React.FC = () => {
     return Array.from(new Set([...list, ...ids]));
   };
 
+  const startCreateNew = () => {
+    setEditingChannelId(null);
+    setName('');
+    setChannelType('discord');
+    setWebhookUrl('');
+    setSmtpHost('smtp.gmail.com');
+    setSmtpPort(587);
+    setUsername('');
+    setPassword('');
+    setToEmail('');
+    setNotifyWarn(true);
+    setNotifyCrit(true);
+    setNotifyRec(true);
+    setScopeMode('all');
+    setSelectedServiceIds([]);
+    setShowForm((v) => !v);
+  };
+
+  const startEditChannel = (ch: NotificationChannel) => {
+    const cfg = ch.config || {};
+    const existingIds = Array.isArray(cfg.service_ids)
+      ? (cfg.service_ids as unknown[]).map(Number).filter((n) => !Number.isNaN(n))
+      : [];
+    setEditingChannelId(ch.id);
+    setName(ch.name);
+    setChannelType(ch.channel_type);
+    setWebhookUrl(String(cfg.webhook_url || ''));
+    setSmtpHost(String(cfg.smtp_host || 'smtp.gmail.com'));
+    setSmtpPort(Number(cfg.smtp_port || 587));
+    setUsername(String(cfg.username || ''));
+    setPassword(''); // Leave empty to keep existing password
+    setToEmail(String(cfg.to_email || ''));
+    setNotifyWarn(Boolean(ch.notify_on_warning));
+    setNotifyCrit(Boolean(ch.notify_on_critical));
+    setNotifyRec(Boolean(ch.notify_on_recovery));
+    setScopeMode(existingIds.length > 0 ? 'custom' : 'all');
+    setSelectedServiceIds(existingIds);
+    setShowForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     const serviceFilter = scopeMode === 'custom' ? selectedServiceIds : [];
+    const existingCh = editingChannelId ? channels.find((c) => c.id === editingChannelId) : null;
+    const prevPassword = String(existingCh?.config?.password || '');
+
     const config =
       channelType === 'email'
         ? {
             smtp_host: smtpHost,
             smtp_port: smtpPort,
             username,
-            password,
+            password: password.trim() ? password : prevPassword,
             to_email: toEmail,
             use_tls: true,
             service_ids: serviceFilter,
           }
         : { webhook_url: webhookUrl, service_ids: serviceFilter };
 
-    await api.createChannel({
-      name,
-      channel_type: channelType,
-      enabled: true,
-      config,
-      notify_on_warning: notifyWarn,
-      notify_on_critical: notifyCrit,
-      notify_on_recovery: notifyRec,
-    });
+    if (editingChannelId) {
+      await api.updateChannel(editingChannelId, {
+        name,
+        config,
+        notify_on_warning: notifyWarn,
+        notify_on_critical: notifyCrit,
+        notify_on_recovery: notifyRec,
+      });
+      setTestResult(`Canal "${name}" modifié avec succès.`);
+    } else {
+      await api.createChannel({
+        name,
+        channel_type: channelType,
+        enabled: true,
+        config,
+        notify_on_warning: notifyWarn,
+        notify_on_critical: notifyCrit,
+        notify_on_recovery: notifyRec,
+      });
+      setTestResult(`Canal "${name}" créé.`);
+    }
+    setEditingChannelId(null);
     setName('');
     setWebhookUrl('');
+    setPassword('');
     setScopeMode('all');
     setSelectedServiceIds([]);
     setShowForm(false);
@@ -165,7 +225,7 @@ export const NotificationsPage: React.FC = () => {
           </p>
         </div>
         <button
-          onClick={() => setShowForm((v) => !v)}
+          onClick={startCreateNew}
           className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500"
         >
           <Plus className="h-4 w-4" /> Nouveau Canal
@@ -183,7 +243,9 @@ export const NotificationsPage: React.FC = () => {
           onSubmit={handleCreate}
           className="space-y-3.5 rounded-xl border border-slate-800 bg-slate-900/90 p-5 text-xs"
         >
-          <h3 className="text-sm font-semibold text-white">Configurer un canal d'alerte</h3>
+          <h3 className="text-sm font-semibold text-white">
+            {editingChannelId ? `Modifier le canal « ${name} »` : "Configurer un canal d'alerte"}
+          </h3>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div>
               <label className="mb-1 block text-slate-400">Nom du canal *</label>
@@ -252,7 +314,11 @@ export const NotificationsPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-slate-400">Mot de passe (ou App Password 16 car.)</label>
+                <label className="mb-1 block text-slate-400">
+                  {editingChannelId
+                    ? 'Mot de passe (laisser vide pour conserver)'
+                    : 'Mot de passe (ou App Password 16 car.)'}
+                </label>
                 <input
                   type="password"
                   value={password}
@@ -463,6 +529,14 @@ export const NotificationsPage: React.FC = () => {
                 ) : null}
                 <button
                   type="button"
+                  onClick={() => startEditChannel(ch)}
+                  title="Modifier ce canal (SMTP, destinataire, Webhook, niveaux)"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-amber-500/40 hover:text-amber-300"
+                >
+                  <Pencil className="h-3 w-3" /> Éditer
+                </button>
+                <button
+                  type="button"
                   onClick={() => openScopeEditor(ch)}
                   title="Cliquer pour choisir les services à notifier"
                   className="rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20"
@@ -609,6 +683,14 @@ export const NotificationsPage: React.FC = () => {
               </label>
 
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => startEditChannel(ch)}
+                  title="Modifier ce canal (SMTP, destinataire, Webhook, niveaux)"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-amber-500/40 hover:text-amber-300"
+                >
+                  <Pencil className="h-3 w-3" /> Éditer
+                </button>
                 <button
                   type="button"
                   onClick={() => openScopeEditor(ch)}
