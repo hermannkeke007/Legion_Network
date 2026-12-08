@@ -6,7 +6,6 @@ import {
   Cloud,
   Download,
   Image as ImageIcon,
-  LayoutGrid,
   Link2,
   Minimize2,
   Monitor,
@@ -1112,16 +1111,6 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ overview, onRefreshG
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-medium text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" /> SVG
-          </button>
-
-          <button
-            onClick={async () => {
-              await api.autoLayoutTopology();
-              await load();
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-800"
-          >
-            <LayoutGrid className="h-3.5 w-3.5" /> Auto-Disposition
           </button>
 
           <button
