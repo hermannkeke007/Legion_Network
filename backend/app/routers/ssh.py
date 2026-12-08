@@ -23,7 +23,7 @@ from ..vault import decrypt_secret, encrypt_secret
 router = APIRouter(tags=["ssh", "automation"])
 
 SAFE_HOST_RE = re.compile(r"^[a-zA-Z0-9:][a-zA-Z0-9._:-]{0,254}$")
-SAFE_USER_RE = re.compile(r"^[a-zA-Z0-9._@\\-]{0,80}$")
+SAFE_USER_RE = re.compile(r"^[a-zA-Z0-9._@][a-zA-Z0-9._@\\-]{0,79}$")
 
 AUTOMATION_PLAYBOOKS: list[dict[str, Any]] = [
     {
@@ -262,7 +262,7 @@ async def launch_external_ssh(payload: ExternalSshRequest) -> dict:
         )
 
     target_spec = f"{user}@{host}" if user else host
-    ssh_args = [ssh_exe, "-p", str(payload.port), target_spec]
+    ssh_args = [ssh_exe, "-p", str(payload.port), "--", target_spec]
     if os.name == "nt":
         subprocess.Popen(ssh_args, creationflags=subprocess.CREATE_NEW_CONSOLE, close_fds=True)
     else:

@@ -701,6 +701,13 @@ def test_security_hardening_auth_ws_smtp_backup_and_retention(
             )
             assert bad_ssh.status_code == 400
 
+            bad_ssh_user = await client.post(
+                "/api/ssh/launch-external",
+                json={"host": "192.168.1.1", "port": 22, "username": "-oProxyCommand=calc", "client": "openssh"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert bad_ssh_user.status_code == 400
+
             # Disable auth cleanly
             dis = await client.post(
                 "/api/auth/disable",
