@@ -22,7 +22,7 @@ from ..vault import decrypt_secret, encrypt_secret
 
 router = APIRouter(tags=["ssh", "automation"])
 
-SAFE_HOST_RE = re.compile(r"^[a-zA-Z0-9._:-]{1,255}$")
+SAFE_HOST_RE = re.compile(r"^[a-zA-Z0-9:][a-zA-Z0-9._:-]{0,254}$")
 SAFE_USER_RE = re.compile(r"^[a-zA-Z0-9._@\\-]{0,80}$")
 
 AUTOMATION_PLAYBOOKS: list[dict[str, Any]] = [
@@ -646,6 +646,15 @@ def _open_paramiko_shell(
 
 @router.websocket("/ws/ssh")
 async def ssh_websocket(ws: WebSocket) -> None:
+    from . import auth as auth_router
+
+    if auth_router.is_auth_enabled():
+        token = ws.query_params.get("token", "")
+        ok, _ = auth_router.verify_auth_token(token)
+        if not ok:
+            await ws.close(code=4401)
+            return
+
     await ws.accept()
     client: paramiko.SSHClient | None = None
     channel: paramiko.Channel | None = None

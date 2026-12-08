@@ -48,6 +48,10 @@ ws_manager = ConnectionManager()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    try:
+        notifications.migrate_plaintext_channel_secrets()
+    except Exception:
+        pass
     if os.environ.get("NETPULSE_DEMO_SEED") == "1":
         seed_if_empty()
     poller.set_broadcaster(ws_manager.broadcast)
@@ -75,7 +79,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -94,8 +98,16 @@ async def optional_auth_middleware(request: Request, call_next):
         token = hdr[7:].strip() if hdr.startswith("Bearer ") else request.query_params.get("token", "")
         ok, _ = auth.verify_auth_token(token)
         if not ok:
-            return JSONResponse(status_code=401, content={"detail": "Authentification requise"})
-    return await call_next(request)
+            resp = JSONResponse(status_code=401, content={"detail": "Authentification requise"})
+            resp.headers["X-Content-Type-Options"] = "nosniff"
+            resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+            resp.headers["Referrer-Policy"] = "same-origin"
+            return resp
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
 
 
 app.include_router(auth.router)
@@ -116,6 +128,12 @@ app.include_router(system_backup.router)
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
+    if auth.is_auth_enabled():
+        token = ws.query_params.get("token", "")
+        ok, _ = auth.verify_auth_token(token)
+        if not ok:
+            await ws.close(code=4401)
+            return
     await ws_manager.connect(ws)
     try:
         while True:
@@ -133,9 +151,15 @@ if FRONTEND_DIST.exists():
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+    dist_root = FRONTEND_DIST.resolve()
+
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST / "index.html"))
+        if full_path:
+            try:
+                candidate = (dist_root / full_path).resolve()
+                if candidate.is_file() and candidate.is_relative_to(dist_root):
+                    return FileResponse(str(candidate))
+            except Exception:
+                pass
+        return FileResponse(str(dist_root / "index.html"))

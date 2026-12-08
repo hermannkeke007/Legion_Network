@@ -63,6 +63,40 @@ def save_backup_schedule(updates: dict[str, Any]) -> dict[str, Any]:
     return set_setting("backup_schedule", cur)
 
 
+def run_db_retention_purge(
+    retention_days: int = 30,
+    max_syslog_rows: int = 10000,
+    max_notification_logs: int = 2000,
+) -> dict[str, int]:
+    """Prune old check_results, syslog_messages, and notification_logs to keep SQLite fast."""
+    days = max(1, int(retention_days))
+    with db_session() as conn:
+        c1 = conn.execute(
+            "DELETE FROM check_results WHERE checked_at < datetime('now', ?)",
+            (f"-{days} days",),
+        )
+        c2 = conn.execute(
+            """
+            DELETE FROM syslog_messages
+            WHERE id NOT IN (SELECT id FROM syslog_messages ORDER BY id DESC LIMIT ?)
+            """,
+            (max(100, int(max_syslog_rows)),),
+        )
+        c3 = conn.execute(
+            """
+            DELETE FROM notification_logs
+            WHERE id NOT IN (SELECT id FROM notification_logs ORDER BY id DESC LIMIT ?)
+            """,
+            (max(100, int(max_notification_logs)),),
+        )
+        conn.execute("PRAGMA optimize")
+    return {
+        "check_results_deleted": c1.rowcount or 0,
+        "syslog_deleted": c2.rowcount or 0,
+        "notification_logs_deleted": c3.rowcount or 0,
+    }
+
+
 async def send_sla_pdf_by_email(
     period_hours: int = 168,
     sla_target: float = 99.5,
@@ -253,6 +287,21 @@ class BackgroundScheduler:
             self._task.cancel()
             try:
                 await self._task
+                # 3. Daily DB retention purge (keep 30 days of check_results + cap logs)
+                ret_state = get_setting("db_retention_state", {"last_purge_date": ""})
+                if ret_state.get("last_purge_date") != today:
+                    try:
+                        stats = await asyncio.to_thread(run_db_retention_purge)
+                        set_setting(
+                            "db_retention_state",
+                            {
+                                "last_purge_date": today,
+                                "last_purge_at": utc_now_str(),
+                                **stats,
+                            },
+                        )
+                    except Exception:
+                        pass
             except asyncio.CancelledError:
                 pass
             self._task = None
@@ -314,6 +363,21 @@ class BackgroundScheduler:
                                 "last_run_at": utc_now_str(),
                                 "last_status": f"Erreur : {str(exc)[:120]}",
                             })
+                # 3. Daily DB retention purge (keep 30 days of check_results + cap logs)
+                ret_state = get_setting("db_retention_state", {"last_purge_date": ""})
+                if ret_state.get("last_purge_date") != today:
+                    try:
+                        stats = await asyncio.to_thread(run_db_retention_purge)
+                        set_setting(
+                            "db_retention_state",
+                            {
+                                "last_purge_date": today,
+                                "last_purge_at": utc_now_str(),
+                                **stats,
+                            },
+                        )
+                    except Exception:
+                        pass
             except asyncio.CancelledError:
                 break
             except Exception:

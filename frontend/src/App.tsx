@@ -232,18 +232,28 @@ export default function App() {
 
   // Live WebSocket subscription
   useEffect(() => {
+    if (authEnabled && !authenticated) {
+      setWsConnected(false);
+      return;
+    }
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      const token = localStorage.getItem('legion_auth_token') || '';
+      const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+      ws = new WebSocket(`${proto}//${window.location.host}/ws${qs}`);
       ws.onopen = () => setWsConnected(true);
       ws.onmessage = () => {
         refreshAll();
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setWsConnected(false);
+        if (ev.code === 4401) {
+          window.dispatchEvent(new Event('legion-auth-required'));
+          return;
+        }
         reconnectTimer = setTimeout(connect, 4000);
       };
       ws.onerror = () => {
@@ -256,7 +266,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [refreshAll]);
+  }, [refreshAll, authEnabled, authenticated]);
 
   const unhandledCount =
     (overview?.services.unhandled_critical ?? 0) + (overview?.services.unhandled_warning ?? 0);

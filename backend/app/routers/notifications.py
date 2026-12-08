@@ -10,16 +10,58 @@ from fastapi import APIRouter, HTTPException
 from ..database import db_session
 from ..models import NotificationChannelCreate, NotificationChannelUpdate
 from ..notifier import send_channel_message
+from ..vault import ENC_PREFIX, encrypt_field
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
+
+
+def _prepare_config_for_storage(config: dict, existing_config: dict | None = None) -> dict:
+    """Encrypt sensitive fields (SMTP password) and preserve existing secret on blank updates."""
+    out = dict(config or {})
+    out.pop("has_password", None)
+    incoming_pw = str(out.get("password") or "")
+    if incoming_pw.strip():
+        out["password"] = encrypt_field(incoming_pw)
+    elif existing_config and str(existing_config.get("password") or "").strip():
+        out["password"] = encrypt_field(str(existing_config["password"]))
+    elif "password" in out:
+        out["password"] = ""
+    return out
+
+
+def migrate_plaintext_channel_secrets() -> int:
+    """Encrypt any legacy plaintext SMTP passwords already stored in notification_channels."""
+    migrated = 0
+    with db_session() as conn:
+        rows = conn.execute("SELECT id, config_json FROM notification_channels").fetchall()
+        for row in rows:
+            try:
+                cfg = json.loads(row["config_json"] or "{}")
+            except Exception:
+                continue
+            pw = str(cfg.get("password") or "")
+            if pw.strip() and not pw.startswith(ENC_PREFIX):
+                cfg["password"] = encrypt_field(pw)
+                conn.execute(
+                    "UPDATE notification_channels SET config_json = ? WHERE id = ?",
+                    (json.dumps(cfg), row["id"]),
+                )
+                migrated += 1
+    return migrated
 
 
 def _serialize_channel(row: sqlite3.Row) -> dict:
     d = dict(row)
     try:
-        d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
+        cfg = json.loads(d.pop("config_json", "{}") or "{}")
     except Exception:
-        d["config"] = {}
+        cfg = {}
+    if isinstance(cfg, dict):
+        raw_pw = str(cfg.get("password") or "")
+        if "password" in cfg or d.get("channel_type") == "email":
+            cfg["has_password"] = bool(raw_pw.strip())
+            cfg["password"] = ""
+    d["config"] = cfg
     return d
 
 
@@ -32,6 +74,7 @@ async def list_channels() -> list[dict]:
 
 @router.post("/channels", status_code=201)
 async def create_channel(payload: NotificationChannelCreate) -> dict:
+    stored_cfg = _prepare_config_for_storage(payload.config)
     try:
         with db_session() as conn:
             cur = conn.execute(
@@ -45,7 +88,7 @@ async def create_channel(payload: NotificationChannelCreate) -> dict:
                     payload.name.strip(),
                     payload.channel_type,
                     1 if payload.enabled else 0,
-                    json.dumps(payload.config),
+                    json.dumps(stored_cfg),
                     1 if payload.notify_on_warning else 0,
                     1 if payload.notify_on_critical else 0,
                     1 if payload.notify_on_recovery else 0,
@@ -65,15 +108,21 @@ async def update_channel(channel_id: int, payload: NotificationChannelUpdate) ->
     if not data:
         raise HTTPException(status_code=400, detail="No fields provided")
     with db_session() as conn:
-        existing = conn.execute("SELECT id FROM notification_channels WHERE id = ?", (channel_id,)).fetchone()
+        existing = conn.execute(
+            "SELECT id, config_json FROM notification_channels WHERE id = ?", (channel_id,)
+        ).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Channel not found")
+        try:
+            existing_cfg = json.loads(existing["config_json"] or "{}")
+        except Exception:
+            existing_cfg = {}
         cols = []
         vals = []
         for k, v in data.items():
             if k == "config":
                 cols.append("config_json = ?")
-                vals.append(json.dumps(v))
+                vals.append(json.dumps(_prepare_config_for_storage(v, existing_cfg)))
             elif k in ("enabled", "notify_on_warning", "notify_on_critical", "notify_on_recovery"):
                 cols.append(f"{k} = ?")
                 vals.append(1 if v else 0)
@@ -101,9 +150,8 @@ async def test_channel(channel_id: int) -> dict:
         row = conn.execute("SELECT * FROM notification_channels WHERE id = ?", (channel_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Channel not found")
-    ch = _serialize_channel(row)
     ok, err = await send_channel_message(
-        ch,
+        dict(row),
         host_name="legion-network-poller",
         service_name="Test-Notification",
         severity="INFO",

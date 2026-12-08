@@ -19,6 +19,38 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 AUTH_SETTING_KEY = "auth_config"
 TOKEN_TTL_SEC = 7 * 86400  # 7 days
+LOGIN_MAX_FAILURES = 5
+LOGIN_WINDOW_SEC = 60.0
+_LOGIN_FAILURES: dict[str, list[float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    return (request.client.host if request.client else "unknown") or "unknown"
+
+
+def _check_login_rate_limit(ip: str) -> None:
+    now = time.monotonic()
+    recent = [ts for ts in _LOGIN_FAILURES.get(ip, []) if now - ts < LOGIN_WINDOW_SEC]
+    if recent:
+        _LOGIN_FAILURES[ip] = recent
+    else:
+        _LOGIN_FAILURES.pop(ip, None)
+    if len(recent) >= LOGIN_MAX_FAILURES:
+        raise HTTPException(
+            status_code=429,
+            detail="Trop de tentatives de connexion échouées. Réessaie dans 60 secondes.",
+        )
+
+
+def _record_login_failure(ip: str) -> None:
+    now = time.monotonic()
+    recent = [ts for ts in _LOGIN_FAILURES.get(ip, []) if now - ts < LOGIN_WINDOW_SEC]
+    recent.append(now)
+    _LOGIN_FAILURES[ip] = recent
+
+
+def _clear_login_failures(ip: str) -> None:
+    _LOGIN_FAILURES.pop(ip, None)
 
 
 def _get_auth_cfg() -> dict[str, Any]:
@@ -128,18 +160,24 @@ async def setup_auth(payload: AuthSetupRequest, request: Request) -> dict[str, A
 
 
 @router.post("/login")
-async def login_auth(payload: AuthLoginRequest) -> dict[str, Any]:
+async def login_auth(payload: AuthLoginRequest, request: Request) -> dict[str, Any]:
     cfg = _get_auth_cfg()
     if not cfg.get("enabled"):
         return {"enabled": False, "authenticated": True, "username": cfg.get("username") or "admin", "token": ""}
 
-    if payload.username.strip() != str(cfg.get("username") or ""):
-        raise HTTPException(status_code=401, detail="Identifiant ou mot de passe incorrect")
+    ip = _client_ip(request)
+    _check_login_rate_limit(ip)
+
+    expected_user = str(cfg.get("username") or "")
     expected_hash = str(cfg.get("password_hash") or "")
     salt = str(cfg.get("salt") or "")
-    if not salt or not hmac.compare_digest(_hash_password(payload.password, salt), expected_hash):
+    user_ok = hmac.compare_digest(payload.username.strip(), expected_user)
+    pw_ok = bool(salt) and hmac.compare_digest(_hash_password(payload.password, salt), expected_hash)
+    if not (user_ok and pw_ok):
+        _record_login_failure(ip)
         raise HTTPException(status_code=401, detail="Identifiant ou mot de passe incorrect")
 
+    _clear_login_failures(ip)
     token = _sign_token(str(cfg["username"]), str(cfg["signing_secret"]))
     return {"enabled": True, "authenticated": True, "username": cfg["username"], "token": token}
 

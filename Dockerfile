@@ -29,9 +29,12 @@ RUN pip install --no-cache-dir \
 COPY backend/app /app/backend/app
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 
-RUN mkdir -p /app/backend/data
+RUN useradd -r -u 10001 -m legion \
+    && mkdir -p /app/backend/data \
+    && chown -R legion:legion /app/backend/data
 
 WORKDIR /app/backend
+USER legion
 EXPOSE 8000/tcp 1514/udp
 
 VOLUME ["/app/backend/data"]

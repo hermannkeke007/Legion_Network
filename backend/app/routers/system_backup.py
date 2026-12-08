@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import secrets
 import shutil
 import sqlite3
@@ -227,10 +228,16 @@ async def restore_system_backup_zip(payload: RestoreRequest) -> dict[str, Any]:
                 status_code=400,
                 detail="Archive invalide : le fichier 'netpulse.db' est absent",
             )
+        if zf.getinfo("netpulse.db").file_size > 250 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Base de données trop volumineuse (max 250 Mo)")
         db_bytes = zf.read("netpulse.db")
         if not db_bytes.startswith(b"SQLite format 3\x00"):
             raise HTTPException(status_code=400, detail="Le fichier 'netpulse.db' n'est pas une base SQLite valide")
-        vault_bytes = zf.read(".vault.key") if ".vault.key" in names else None
+        vault_bytes = None
+        if ".vault.key" in names:
+            if zf.getinfo(".vault.key").file_size > 4096:
+                raise HTTPException(status_code=400, detail="Fichier '.vault.key' invalide")
+            vault_bytes = zf.read(".vault.key")
 
     db_path = get_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -271,6 +278,11 @@ async def restore_system_backup_zip(payload: RestoreRequest) -> dict[str, Any]:
 
     if vault_bytes:
         vault_path.write_bytes(vault_bytes)
+        if os.name != "nt":
+            try:
+                os.chmod(vault_path, 0o600)
+            except OSError:
+                pass
 
     init_db()
     stats = _db_stats(db_path)

@@ -18,7 +18,7 @@ from ..syslog_server import syslog_server
 
 router = APIRouter(prefix="/api", tags=["tools", "syslog"])
 
-SAFE_TARGET_RE = re.compile(r"^[a-zA-Z0-9._:-]{1,255}$")
+SAFE_TARGET_RE = re.compile(r"^[a-zA-Z0-9:][a-zA-Z0-9._:-]{0,254}$")
 
 SCAN_PORT_CATALOG: list[tuple[int, str]] = [
     (21, "FTP"),

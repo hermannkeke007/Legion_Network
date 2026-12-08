@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 from . import CheckOutcome, evaluate_thresholds
 
-HOST_SAFE_RE = re.compile(r"^[a-zA-Z0-9._:-]{1,255}$")
+HOST_SAFE_RE = re.compile(r"^[a-zA-Z0-9:][a-zA-Z0-9._:-]{0,254}$")
 
 
 async def run_ping_check(

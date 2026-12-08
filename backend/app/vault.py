@@ -25,6 +25,11 @@ def _get_fernet() -> Fernet:
     else:
         key = Fernet.generate_key()
         key_path.write_bytes(key)
+        if os.name != "nt":
+            try:
+                os.chmod(key_path, 0o600)
+            except OSError:
+                pass
     return Fernet(key)
 
 
@@ -41,3 +46,24 @@ def decrypt_secret(token: str) -> str:
         return _get_fernet().decrypt(token.encode("ascii")).decode("utf-8")
     except (InvalidToken, Exception):
         return ""
+
+
+ENC_PREFIX = "enc:"
+
+
+def encrypt_field(plaintext: str) -> str:
+    """Encrypt a secret field with an explicit 'enc:' prefix (idempotent)."""
+    if not plaintext:
+        return ""
+    if plaintext.startswith(ENC_PREFIX):
+        return plaintext
+    return f"{ENC_PREFIX}{encrypt_secret(plaintext)}"
+
+
+def decrypt_field(value: str) -> str:
+    """Decrypt an 'enc:'-prefixed field, or return legacy plaintext as-is."""
+    if not value:
+        return ""
+    if value.startswith(ENC_PREFIX):
+        return decrypt_secret(value[len(ENC_PREFIX):])
+    return value

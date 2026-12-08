@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from .database import db_session
+from .vault import decrypt_field
 
 SEVERITY_COLORS = {
     "OK": 0x10B981,
@@ -328,7 +329,7 @@ def _send_email_sync(
     smtp_host = str(config.get("smtp_host") or "").strip()
     smtp_port = int(config.get("smtp_port") or 587)
     username = str(config.get("username") or "").strip()
-    password = str(config.get("password") or "").strip()
+    password = decrypt_field(str(config.get("password") or "")).strip()
     # Gmail App Passwords are often pasted with spaces (e.g. "abcd efgh ijkl mnop")
     if "gmail.com" in smtp_host.lower() and len(password.replace(" ", "")) == 16:
         password = password.replace(" ", "")
@@ -386,7 +387,7 @@ def send_email_with_attachment_sync(
     smtp_host = str(config.get("smtp_host") or "").strip()
     smtp_port = int(config.get("smtp_port") or 587)
     username = str(config.get("username") or "").strip()
-    password = str(config.get("password") or "").strip()
+    password = decrypt_field(str(config.get("password") or "")).strip()
     if "gmail.com" in smtp_host.lower() and len(password.replace(" ", "")) == 16:
         password = password.replace(" ", "")
     from_addr = str(config.get("from_email") or username or "legion-network@localhost").strip()

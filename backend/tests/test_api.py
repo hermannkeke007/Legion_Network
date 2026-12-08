@@ -510,3 +510,216 @@ def test_topology_backups_diff_and_syslog(tmp_path: Path, monkeypatch: pytest.Mo
             assert ssl_svc.status_code == 201
 
     asyncio.run(_run())
+
+
+def test_security_hardening_auth_ws_smtp_backup_and_retention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup_db(tmp_path, monkeypatch)
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    from app.database import db_session
+    from app.main import app
+    from app.routers.notifications import migrate_plaintext_channel_secrets
+    from app.scheduler import run_db_retention_purge
+    from app.vault import ENC_PREFIX, decrypt_field
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Security headers present on responses
+            h = await client.get("/api/health")
+            assert h.status_code == 200
+            assert h.headers.get("x-content-type-options") == "nosniff"
+            assert h.headers.get("x-frame-options") == "SAMEORIGIN"
+            assert h.headers.get("referrer-policy") == "same-origin"
+
+            # 2. SMTP password encrypted at rest, masked in API, preserved on blank PUT
+            ch = await client.post(
+                "/api/notifications/channels",
+                json={
+                    "name": "Gmail NOC",
+                    "channel_type": "email",
+                    "enabled": True,
+                    "config": {
+                        "smtp_host": "smtp.gmail.com",
+                        "smtp_port": 587,
+                        "username": "noc@gmail.com",
+                        "password": "abcd efgh ijkl mnop",
+                        "to_email": "ops@example.com",
+                        "use_tls": True,
+                    },
+                },
+            )
+            assert ch.status_code == 201
+            ch_body = ch.json()
+            assert ch_body["config"]["password"] == ""
+            assert ch_body["config"]["has_password"] is True
+            assert "abcd efgh ijkl mnop" not in str(ch_body)
+
+            import json
+            with db_session() as conn:
+                raw_cfg = json.loads(
+                    conn.execute(
+                        "SELECT config_json FROM notification_channels WHERE id = ?",
+                        (ch_body["id"],),
+                    ).fetchone()["config_json"]
+                )
+            assert raw_cfg["password"].startswith(ENC_PREFIX)
+            assert decrypt_field(raw_cfg["password"]) == "abcd efgh ijkl mnop"
+
+            # Update channel scope with blank password -> must NOT wipe stored password
+            upd = await client.put(
+                f"/api/notifications/channels/{ch_body['id']}",
+                json={"config": {**ch_body["config"], "service_ids": [1, 2]}},
+            )
+            assert upd.status_code == 200
+            assert upd.json()["config"]["has_password"] is True
+            assert upd.json()["config"]["password"] == ""
+            with db_session() as conn:
+                raw_cfg2 = json.loads(
+                    conn.execute(
+                        "SELECT config_json FROM notification_channels WHERE id = ?",
+                        (ch_body["id"],),
+                    ).fetchone()["config_json"]
+                )
+            assert decrypt_field(raw_cfg2["password"]) == "abcd efgh ijkl mnop"
+
+            # Legacy plaintext migration helper
+            with db_session() as conn:
+                legacy_cfg = dict(raw_cfg2)
+                legacy_cfg["password"] = "legacy-plain-pw"
+                conn.execute(
+                    "UPDATE notification_channels SET config_json = ? WHERE id = ?",
+                    (json.dumps(legacy_cfg), ch_body["id"]),
+                )
+            assert migrate_plaintext_channel_secrets() == 1
+            with db_session() as conn:
+                migrated_cfg = json.loads(
+                    conn.execute(
+                        "SELECT config_json FROM notification_channels WHERE id = ?",
+                        (ch_body["id"],),
+                    ).fetchone()["config_json"]
+                )
+            assert migrated_cfg["password"].startswith(ENC_PREFIX)
+            assert decrypt_field(migrated_cfg["password"]) == "legacy-plain-pw"
+
+            # 3. Encrypted .legionbak export & restore round-trip + wrong password check
+            import base64
+
+            exp = await client.post(
+                "/api/system/backup",
+                json={"encrypt_password": "StrongBackupPassword!", "include_secrets": True},
+            )
+            assert exp.status_code == 200
+            assert exp.content.startswith(b"LEGIONENC1")
+            b64_payload = base64.b64encode(exp.content).decode("ascii")
+
+            bad_rst = await client.post(
+                "/api/system/restore",
+                json={
+                    "filename": "backup.legionbak",
+                    "zip_base64": b64_payload,
+                    "decrypt_password": "WrongPassword!",
+                },
+            )
+            assert bad_rst.status_code == 400
+
+            good_rst = await client.post(
+                "/api/system/restore",
+                json={
+                    "filename": "backup.legionbak",
+                    "zip_base64": b64_payload,
+                    "decrypt_password": "StrongBackupPassword!",
+                },
+            )
+            assert good_rst.status_code == 200
+            assert good_rst.json()["restored"] is True
+
+            # 4. Enable Auth -> 401 without token -> 200 with Bearer token
+            setup = await client.post(
+                "/api/auth/setup",
+                json={"username": "admin", "password": "SuperAdminPassword!"},
+            )
+            assert setup.status_code == 200
+            token = setup.json()["token"]
+            assert token
+
+            unauth = await client.get("/api/overview")
+            assert unauth.status_code == 401
+
+            authed = await client.get(
+                "/api/overview", headers={"Authorization": f"Bearer {token}"}
+            )
+            assert authed.status_code == 200
+
+            # 5. WebSockets /ws and /ws/ssh must reject missing/invalid token when auth is enabled
+            sync_client = TestClient(app)
+            with pytest.raises(WebSocketDisconnect) as exc_ws:
+                with sync_client.websocket_connect("/ws"):
+                    pass
+            assert exc_ws.value.code == 4401
+
+            with pytest.raises(WebSocketDisconnect) as exc_ssh:
+                with sync_client.websocket_connect("/ws/ssh"):
+                    pass
+            assert exc_ssh.value.code == 4401
+
+            with sync_client.websocket_connect(f"/ws?token={token}"):
+                pass
+
+            # 5b. Anti-brute-force rate limiting on /api/auth/login (5 failures -> 429)
+            from app.routers import auth as auth_mod
+
+            auth_mod._LOGIN_FAILURES.clear()
+            for _ in range(5):
+                bad_login = await client.post(
+                    "/api/auth/login",
+                    json={"username": "admin", "password": "wrong-password"},
+                )
+                assert bad_login.status_code == 401
+            locked = await client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "SuperAdminPassword!"},
+            )
+            assert locked.status_code == 429
+            auth_mod._LOGIN_FAILURES.clear()
+
+            # 5c. Reject leading '-' argument injection on tools & ssh
+            bad_tr = await client.post(
+                "/api/tools/traceroute",
+                json={"target": "-f"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert bad_tr.status_code == 400
+
+            bad_ssh = await client.post(
+                "/api/ssh/launch-external",
+                json={"host": "-oProxyCommand=calc", "port": 22, "username": "admin", "client": "putty"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert bad_ssh.status_code == 400
+
+            # Disable auth cleanly
+            dis = await client.post(
+                "/api/auth/disable",
+                json={"password": "SuperAdminPassword!"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert dis.status_code == 200
+
+            # 6. DB retention purge deletes old check_results (> 30 days)
+            with db_session() as conn:
+                row = conn.execute("SELECT id, host_id FROM services LIMIT 1").fetchone()
+                conn.execute(
+                    """
+                    INSERT INTO check_results (host_id, service_id, status, metric_value, output, checked_at)
+                    VALUES (?, ?, 'OK', 1.0, 'old row', datetime('now', '-45 days'))
+                    """,
+                    (row["host_id"], row["id"]),
+                )
+            purge_stats = run_db_retention_purge(retention_days=30)
+            assert purge_stats["check_results_deleted"] >= 1
+
+    asyncio.run(_run())

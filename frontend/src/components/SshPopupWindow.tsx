@@ -130,7 +130,9 @@ export const SshPopupWindow: React.FC<SshPopupWindowProps> = ({
     );
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/ssh`);
+    const token = localStorage.getItem('legion_auth_token') || '';
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/ssh${qs}`);
     wsRef.current = ws;
 
     ws.onopen = () => {
