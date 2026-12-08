@@ -9,6 +9,7 @@ import type {
   DowntimeItem,
   FingerprintResult,
   Host,
+  HostInventoryItem,
   HostTemplate,
   Incident,
   LocalSubnet,
@@ -471,4 +472,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ password }),
     }),
+
+  // Hardware & Asset SNMP Inventory
+  getInventory: () =>
+    request<{ total: number; snmp_ok_count: number; vendors: string[]; items: HostInventoryItem[] }>(
+      '/api/inventory'
+    ),
+  scanInventory: () =>
+    request<{ total: number; snmp_ok_count: number; vendors: string[]; items: HostInventoryItem[] }>(
+      '/api/inventory/scan',
+      { method: 'POST' }
+    ),
 };

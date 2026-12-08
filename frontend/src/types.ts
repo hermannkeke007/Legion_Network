@@ -420,6 +420,33 @@ export interface TopologyLink {
   rx_mbps?: number | null;
   tx_mbps?: number | null;
   traffic_label?: string | null;
+  traffic_service_id?: number | null;
+  ping_service_id?: number | null;
+}
+
+export interface HostInventoryItem {
+  host_id: number;
+  name: string;
+  address: string;
+  host_group: string;
+  os_type: string;
+  status: string;
+  latency_ms: number | null;
+  vendor: string | null;
+  model: string | null;
+  os_version: string | null;
+  serial_number: string | null;
+  sys_name: string | null;
+  sys_descr: string | null;
+  sys_location: string | null;
+  uptime_seconds: number | null;
+  uptime_human: string | null;
+  cpu_pct: number | null;
+  mem_pct: number | null;
+  interface_count: number | null;
+  snmp_ok: number | null;
+  error_detail: string | null;
+  scanned_at: string | null;
 }
 
 export interface TopologyZone {

@@ -275,6 +275,26 @@ CREATE TABLE IF NOT EXISTS app_settings (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS host_inventory (
+    host_id INTEGER PRIMARY KEY,
+    vendor TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    os_version TEXT NOT NULL DEFAULT '',
+    serial_number TEXT NOT NULL DEFAULT '',
+    sys_name TEXT NOT NULL DEFAULT '',
+    sys_descr TEXT NOT NULL DEFAULT '',
+    sys_location TEXT NOT NULL DEFAULT '',
+    uptime_seconds INTEGER,
+    uptime_human TEXT NOT NULL DEFAULT '',
+    cpu_pct REAL,
+    mem_pct REAL,
+    interface_count INTEGER,
+    snmp_ok INTEGER NOT NULL DEFAULT 0,
+    error_detail TEXT NOT NULL DEFAULT '',
+    scanned_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS config_backups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     host_id INTEGER,

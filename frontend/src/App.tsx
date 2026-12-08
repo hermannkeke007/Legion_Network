@@ -6,6 +6,7 @@ import {
   BarChart3,
   Bell,
   Compass,
+  HardDrive,
   LayoutDashboard,
   Map as MapIcon,
   Network,
@@ -27,6 +28,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { DiscoveryPage } from './pages/DiscoveryPage';
 import { HostsPage } from './pages/HostsPage';
 import { IncidentsPage } from './pages/IncidentsPage';
+import { InventoryPage } from './pages/InventoryPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { ResourcesPage } from './pages/ResourcesPage';
 import { SlaPage } from './pages/SlaPage';
@@ -47,6 +49,7 @@ type TabId =
   | 'backups'
   | 'tools'
   | 'incidents'
+  | 'inventory'
   | 'sla'
   | 'notifications';
 
@@ -264,6 +267,7 @@ export default function App() {
       badge: unhandledCount || undefined,
     },
     { id: 'hosts', label: 'Hôtes & Inventaire', icon: <Server className="h-4 w-4" /> },
+    { id: 'inventory', label: 'Parc Matériel SNMP', icon: <HardDrive className="h-4 w-4" /> },
     { id: 'topology', label: 'Carte Réseau', icon: <MapIcon className="h-4 w-4" /> },
     { id: 'discovery', label: 'Découverte Réseau', icon: <Compass className="h-4 w-4" /> },
     { id: 'snmp', label: 'Explorateur SNMP', icon: <Network className="h-4 w-4" /> },
@@ -449,6 +453,7 @@ export default function App() {
 
           {tab === 'topology' && (
             <TopologyPage
+              overview={overview}
               onOpenSsh={(addr, autoConnect) => {
                 setSshTargetAddress(addr);
                 if (autoConnect) setSshAutoConnectSeq((n) => n + 1);
@@ -457,6 +462,8 @@ export default function App() {
               onRefreshGlobal={refreshAll}
             />
           )}
+
+          {tab === 'inventory' && <InventoryPage />}
 
           {tab === 'discovery' && (
             <DiscoveryPage hosts={hosts} onImported={refreshAll} />

@@ -8,6 +8,8 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   Link2,
+  Minimize2,
+  Monitor,
   PanelRightClose,
   PanelRightOpen,
   Play,
@@ -22,11 +24,13 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { TopologyData, TopologyLink, TopologyNode, TopologyZone } from '../types';
+import type { MetricsResponse, OverviewData, TopologyData, TopologyLink, TopologyNode, TopologyZone } from '../types';
+import { MetricChart } from '../components/MetricChart';
 import { SshPopupWindow, type SshPopupSession } from '../components/SshPopupWindow';
 import { StatusBadge } from '../components/StatusBadge';
 
 interface TopologyPageProps {
+  overview?: OverviewData | null;
   onOpenSsh: (address: string, autoConnect?: boolean) => void;
   onRefreshGlobal: () => void;
 }
@@ -243,7 +247,7 @@ const CiscoDeviceSvg: React.FC<{ type: string; statusColor: string; isCustom?: b
   );
 };
 
-export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) => {
+export const TopologyPage: React.FC<TopologyPageProps> = ({ overview, onRefreshGlobal }) => {
   const [data, setData] = useState<TopologyData>({ nodes: [], links: [], zones: [] });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
@@ -291,6 +295,17 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   } | null>(null);
   const [checkingId, setCheckingId] = useState<number | null>(null);
   const [syncingSnmpId, setSyncingSnmpId] = useState<number | null>(null);
+
+  // NOC Wallboard fullscreen mode & live clock
+  const [nocMode, setNocMode] = useState(false);
+  const [nocClock, setNocClock] = useState(() => new Date().toLocaleTimeString('fr-FR'));
+
+  // Link Click -> Throughput / Latency History Graph Modal
+  const [selectedLinkId, setSelectedLinkId] = useState<number | null>(null);
+  const [linkChartMode, setLinkChartMode] = useState<'traffic' | 'latency'>('traffic');
+  const [linkChartHours, setLinkChartHours] = useState(6);
+  const [linkMetrics, setLinkMetrics] = useState<MetricsResponse | null>(null);
+  const [linkMetricsLoading, setLinkMetricsLoading] = useState(false);
 
   // Floating SSH Pop-up Windows (multi-router EVE-NG style!)
   const [sshPopups, setSshPopups] = useState<SshPopupSession[]>([]);
@@ -410,7 +425,52 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
   const resetZoom = () => setVb({ x: 0, y: 0, w: 1120, h: 620 });
   const zoomPct = Math.round((1120 / vb.w) * 100);
 
-  // Keyboard shortcuts: Ctrl+A selects all devices, Escape clears selection
+  useEffect(() => {
+    if (!nocMode) return;
+    const t = setInterval(() => setNocClock(new Date().toLocaleTimeString('fr-FR')), 1000);
+    return () => clearInterval(t);
+  }, [nocMode]);
+
+  const toggleNocMode = () => {
+    setNocMode((prev) => {
+      const next = !prev;
+      try {
+        if (next && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        } else if (!next && document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch {
+        // ignore in pywebview
+      }
+      return next;
+    });
+  };
+
+  const selectedLink = selectedLinkId ? data.links.find((l) => l.id === selectedLinkId) || null : null;
+
+  useEffect(() => {
+    if (!selectedLink) {
+      setLinkMetrics(null);
+      return;
+    }
+    const targetSid =
+      linkChartMode === 'traffic'
+        ? selectedLink.traffic_service_id || selectedLink.ping_service_id
+        : selectedLink.ping_service_id || selectedLink.traffic_service_id;
+    if (!targetSid) {
+      setLinkMetrics(null);
+      return;
+    }
+    setLinkMetricsLoading(true);
+    api
+      .getServiceMetrics(targetSid, linkChartHours)
+      .then(setLinkMetrics)
+      .catch(() => setLinkMetrics(null))
+      .finally(() => setLinkMetricsLoading(false));
+  }, [selectedLink?.id, selectedLink?.traffic_service_id, selectedLink?.ping_service_id, linkChartMode, linkChartHours]);
+
+  // Keyboard shortcuts: Ctrl+A selects all devices, Escape clears selection / exits NOC mode
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = document.activeElement?.tagName;
@@ -421,6 +481,15 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
         e.preventDefault();
         setSelectedKeys(data.nodes.map((n) => n.node_key));
       } else if (e.key === 'Escape') {
+        if (selectedLinkId) {
+          setSelectedLinkId(null);
+          return;
+        }
+        if (nocMode) {
+          setNocMode(false);
+          if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+          return;
+        }
         setSelectedKeys([]);
         setSelectedKey(null);
         setInspectorOpen(false);
@@ -430,7 +499,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [data.nodes]);
+  }, [data.nodes, nocMode, selectedLinkId]);
 
   const nodeMap = new Map<string, TopologyNode>();
   data.nodes.forEach((n) => nodeMap.set(n.node_key, n));
@@ -1056,6 +1125,14 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
           </button>
 
           <button
+            onClick={toggleNocMode}
+            title="Afficher la carte en plein écran (Mur d'Écran NOC / TV)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 font-semibold text-indigo-300 hover:bg-indigo-500/25"
+          >
+            <Monitor className="h-3.5 w-3.5" /> Mode NOC
+          </button>
+
+          <button
             onClick={() => setInspectorOpen((v) => !v)}
             title={inspectorOpen ? "Masquer l'inspecteur (agrandir la carte)" : "Afficher l'inspecteur & ports"}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
@@ -1222,9 +1299,70 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
         </div>
       )}
 
-      <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80">
+      <div
+        className={
+          nocMode
+            ? 'fixed inset-0 z-50 flex flex-col bg-slate-950'
+            : 'relative overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80'
+        }
+      >
+        {/* NOC Wallboard Top Bar (only in fullscreen NOC mode) */}
+        {nocMode && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950 px-5 py-2.5 text-xs">
+            <div className="flex items-center gap-3">
+              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
+              <span className="text-sm font-extrabold tracking-wide text-white">
+                LEGION_NETWORK <span className="text-sky-400">• MUR NOC LIVE</span>
+              </span>
+              <span className="rounded bg-emerald-500/15 px-2 py-0.5 font-mono font-bold text-emerald-400">
+                {overview?.hosts?.UP ?? monitoredCount} UP
+              </span>
+              <span
+                className={`rounded px-2 py-0.5 font-mono font-bold ${
+                  (overview?.hosts?.DOWN ?? 0) > 0
+                    ? 'bg-rose-500/20 text-rose-400'
+                    : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {overview?.hosts?.DOWN ?? 0} DOWN
+              </span>
+              {(overview?.services?.CRITICAL ?? 0) > 0 && (
+                <span className="rounded bg-rose-500/20 px-2 py-0.5 font-mono font-bold text-rose-400">
+                  {overview?.services?.CRITICAL} CRIT
+                </span>
+              )}
+              {(overview?.services?.WARNING ?? 0) > 0 && (
+                <span className="rounded bg-amber-500/20 px-2 py-0.5 font-mono font-bold text-amber-400">
+                  {overview?.services?.WARNING} WARN
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <span className="font-mono text-sm font-bold text-sky-300">{nocClock}</span>
+              <button
+                type="button"
+                onClick={() => setShowLatency((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                  showLatency
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-slate-700 bg-slate-900 text-slate-400'
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5" /> Débit/Latence
+              </button>
+              <button
+                type="button"
+                onClick={toggleNocMode}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 font-semibold text-slate-200 hover:bg-slate-800 hover:text-white"
+              >
+                <Minimize2 className="h-3.5 w-3.5" /> Quitter (Échap)
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Interactive Canvas — fixed stable full width so opening/closing the Inspector NEVER deforms the topology! */}
-        <div className="relative w-full">
+        <div className={nocMode ? 'relative min-h-0 flex-1 w-full' : 'relative w-full'}>
           {data.nodes.length === 0 ? (
             <div className="flex h-[540px] flex-col items-center justify-center text-center text-xs text-slate-400">
               <Router className="mb-2 h-8 w-8 text-slate-600" />
@@ -1236,7 +1374,7 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
               ref={svgRef}
               viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
               preserveAspectRatio="xMidYMid meet"
-              className={`h-[640px] w-full select-none bg-slate-950 ${panDrag ? 'cursor-grabbing' : ''}`}
+              className={`${nocMode ? 'h-full' : 'h-[640px]'} w-full select-none bg-slate-950 ${panDrag ? 'cursor-grabbing' : ''}`}
               onContextMenu={(e) => e.preventDefault()}
               onMouseDown={handleSvgMouseDown}
               onMouseMove={handleSvgMouseMove}
@@ -1508,25 +1646,46 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
 
                 return (
                   <>
-                    {/* Layer 1: Link cables */}
+                    {/* Layer 1: Link cables (clickable to open live throughput/latency graph!) */}
                     {computedLinks.map((c) => (
-                      <line
+                      <g
                         key={`wire-${c.lnk.id}`}
-                        x1={c.sx}
-                        y1={c.sy}
-                        x2={c.tx}
-                        y2={c.ty}
-                        stroke={c.color}
-                        strokeWidth="2.8"
-                        strokeOpacity="0.9"
-                        strokeDasharray={
-                          c.lnk.status === 'DOWN'
-                            ? '6 4'
-                            : c.lnk.status === 'UNMANAGED'
-                            ? '4 4'
-                            : undefined
-                        }
-                      />
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLinkChartMode(c.lnk.traffic_service_id ? 'traffic' : 'latency');
+                          setSelectedLinkId(c.lnk.id);
+                        }}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="cursor-pointer"
+                      >
+                        <title>
+                          {`${c.lnk.label || 'Lien'}${c.lnk.traffic_label ? ` • ${c.lnk.traffic_label}` : ''}${c.lnk.latency_ms != null ? ` • ${c.lnk.latency_ms} ms` : ''} — Cliquer pour voir la courbe`}
+                        </title>
+                        <line
+                          x1={c.sx}
+                          y1={c.sy}
+                          x2={c.tx}
+                          y2={c.ty}
+                          stroke="transparent"
+                          strokeWidth="14"
+                        />
+                        <line
+                          x1={c.sx}
+                          y1={c.sy}
+                          x2={c.tx}
+                          y2={c.ty}
+                          stroke={c.color}
+                          strokeWidth={selectedLinkId === c.lnk.id ? '4.2' : '2.8'}
+                          strokeOpacity="0.92"
+                          strokeDasharray={
+                            c.lnk.status === 'DOWN'
+                              ? '6 4'
+                              : c.lnk.status === 'UNMANAGED'
+                              ? '4 4'
+                              : undefined
+                          }
+                        />
+                      </g>
                     ))}
 
                     {/* Layer 2: Device Nodes */}
@@ -2314,6 +2473,143 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ onRefreshGlobal }) =
           </form>
         </div>
       )}
+      {/* Link Throughput & Latency History Modal (click any cable!) */}
+      {selectedLink && (() => {
+        const srcNode = nodeMap.get(selectedLink.source_key);
+        const dstNode = nodeMap.get(selectedLink.target_key);
+        return (
+          <div
+            onClick={() => setSelectedLinkId(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5 text-xs shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Cable className="h-4 w-4 text-sky-400" />
+                    <h3 className="text-sm font-bold text-white">
+                      {srcNode?.name || selectedLink.source_key}
+                      <span className="mx-1.5 text-slate-500">↔</span>
+                      {dstNode?.name || selectedLink.target_key}
+                    </h3>
+                    <StatusBadge status={selectedLink.status} compact />
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-400">
+                    <span>
+                      {selectedLink.source_port || '?'} ↔ {selectedLink.target_port || '?'}
+                    </span>
+                    {selectedLink.bandwidth && <span>• {selectedLink.bandwidth}</span>}
+                    {selectedLink.traffic_label && (
+                      <span className="font-bold text-emerald-400">{selectedLink.traffic_label}</span>
+                    )}
+                    {selectedLink.latency_ms != null && (
+                      <span className="text-sky-400">{selectedLink.latency_ms} ms</span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedLinkId(null)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  {selectedLink.traffic_service_id && (
+                    <button
+                      type="button"
+                      onClick={() => setLinkChartMode('traffic')}
+                      className={`rounded-lg px-2.5 py-1 font-semibold ${
+                        linkChartMode === 'traffic'
+                          ? 'bg-emerald-600 text-white'
+                          : 'border border-slate-700 bg-slate-950 text-slate-300'
+                      }`}
+                    >
+                      Débit SNMP (Mbps)
+                    </button>
+                  )}
+                  {selectedLink.ping_service_id && (
+                    <button
+                      type="button"
+                      onClick={() => setLinkChartMode('latency')}
+                      className={`rounded-lg px-2.5 py-1 font-semibold ${
+                        linkChartMode === 'latency'
+                          ? 'bg-sky-600 text-white'
+                          : 'border border-slate-700 bg-slate-950 text-slate-300'
+                      }`}
+                    >
+                      Latence Ping (ms)
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-0.5">
+                  {[
+                    { h: 1, lbl: '1h' },
+                    { h: 6, lbl: '6h' },
+                    { h: 24, lbl: '24h' },
+                    { h: 168, lbl: '7j' },
+                  ].map((p) => (
+                    <button
+                      key={p.h}
+                      type="button"
+                      onClick={() => setLinkChartHours(p.h)}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                        linkChartHours === p.h
+                          ? 'bg-sky-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {p.lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {linkMetricsLoading ? (
+                <div className="flex h-48 items-center justify-center text-slate-400">
+                  Chargement de l'historique...
+                </div>
+              ) : linkMetrics && linkMetrics.points.length > 0 ? (
+                <MetricChart data={linkMetrics} height={240} />
+              ) : (
+                <div className="flex h-40 flex-col items-center justify-center rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-slate-400">
+                  <p>Aucune mesure historique disponible pour ce lien.</p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Fais clic droit sur un des deux routeurs → « Activer débit réel SNMP (Rx/Tx) » pour tracer le débit.
+                  </p>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between border-t border-slate-800 pt-3">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api.deleteTopologyLink(selectedLink.id);
+                    setSelectedLinkId(null);
+                    await load();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 font-semibold text-rose-400 hover:bg-rose-500/20"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Supprimer ce lien
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedLinkId(null)}
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  Fermer
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

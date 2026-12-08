@@ -385,3 +385,141 @@ def build_sla_pdf(report: dict[str, Any]) -> bytes:
         f"startxref\n{xref_pos}\n%%EOF\n".encode("ascii")
     )
     return bytes(out)
+
+
+def build_inventory_pdf(items: list[dict[str, Any]]) -> bytes:
+    """Build a styled A4 landscape PDF Hardware & Asset Inventory report."""
+    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    margin_x = 34.0
+    content_w = PAGE_W - 2 * margin_x
+
+    cols = [
+        ("Hôte", 0, 96, 17),
+        ("Adresse IP", 96, 82, 15),
+        ("Statut", 178, 52, 8),
+        ("Constructeur", 230, 74, 13),
+        ("Modèle", 304, 112, 19),
+        ("Version OS", 416, 108, 18),
+        ("N° Série", 524, 92, 15),
+        ("Uptime", 616, 74, 12),
+        ("CPU", 690, 40, 6),
+        ("Ports", 730, content_w - 730, 6),
+    ]
+
+    pages: list[_PageCanvas] = []
+    snmp_ok_n = sum(1 for x in items if x.get("snmp_ok") == 1)
+    up_n = sum(1 for x in items if x.get("status") == "UP")
+
+    def draw_header(p: _PageCanvas, is_first: bool) -> float:
+        banner_h = 56.0 if is_first else 42.0
+        p.rect(0, 0, PAGE_W, banner_h, fill="#0f172a")
+        p.rect(0, banner_h, PAGE_W, 3.0, fill="#10b981")
+        p.text(margin_x, 24, "LEGION_NETWORK", size=14, font="F2", color="#38bdf8")
+        p.text(margin_x + 150, 24, "Inventaire Matériel & Santé du Parc (SNMP)", size=13, font="F2", color="#f8fafc")
+        p.text(
+            margin_x,
+            43 if is_first else 36,
+            f"Équipements : {len(items)} ({up_n} UP)   |   Inventaire SNMP OK : {snmp_ok_n}/{len(items)}   |   Généré le : {generated_at}",
+            size=8.5,
+            font="F1",
+            color="#cbd5e1",
+        )
+        y = banner_h + 16.0
+        th_h = 22.0
+        p.rect(margin_x, y, content_w, th_h, fill="#1e293b")
+        for title, ox, _w, _mc in cols:
+            p.text(margin_x + ox + 5, y + 14.5, title, size=8.0, font="F2", color="#f1f5f9")
+        return y + th_h
+
+    page = _PageCanvas()
+    pages.append(page)
+    cur_y = draw_header(page, is_first=True)
+    row_h = 22.0
+    max_y = PAGE_H - 42.0
+
+    for idx, x in enumerate(items):
+        if cur_y + row_h > max_y:
+            page = _PageCanvas()
+            pages.append(page)
+            cur_y = draw_header(page, is_first=False)
+
+        bg = "#ffffff" if idx % 2 == 0 else "#f8fafc"
+        page.rect(margin_x, cur_y, content_w, row_h, fill=bg)
+        page.line(margin_x, cur_y + row_h, margin_x + content_w, cur_y + row_h, "#e2e8f0", 0.5)
+        ty = cur_y + 14.0
+
+        page.text(margin_x + cols[0][1] + 5, ty, _truncate(x.get("name", ""), cols[0][3]), size=8.2, font="F2", color="#0f172a")
+        page.text(margin_x + cols[1][1] + 5, ty, _truncate(x.get("address", ""), cols[1][3]), size=7.8, font="F3", color="#0369a1")
+
+        st_str = str(x.get("status") or "PENDING").upper()
+        st_bg, st_fg = _status_colors(st_str)
+        page.rect(margin_x + cols[2][1] + 4, cur_y + 4.5, 42, 13, fill=st_bg)
+        page.text(margin_x + cols[2][1] + 8, ty - 0.5, _truncate(st_str, 7), size=7.0, font="F2", color=st_fg)
+
+        page.text(margin_x + cols[3][1] + 5, ty, _truncate(x.get("vendor") or x.get("os_type") or "-", cols[3][3]), size=8.0, color="#334155")
+        page.text(margin_x + cols[4][1] + 5, ty, _truncate(x.get("model") or "-", cols[4][3]), size=8.0, font="F2", color="#0f172a")
+        page.text(margin_x + cols[5][1] + 5, ty, _truncate(x.get("os_version") or "-", cols[5][3]), size=7.8, color="#334155")
+        page.text(margin_x + cols[6][1] + 5, ty, _truncate(x.get("serial_number") or "-", cols[6][3]), size=7.5, font="F3", color="#475569")
+        page.text(margin_x + cols[7][1] + 5, ty, _truncate(x.get("uptime_human") or "-", cols[7][3]), size=7.8, font="F3", color="#334155")
+        cpu_str = f"{x['cpu_pct']}%" if x.get("cpu_pct") is not None else "-"
+        page.text(margin_x + cols[8][1] + 5, ty, cpu_str, size=7.8, font="F3", color="#334155")
+        ports_str = str(x["interface_count"]) if x.get("interface_count") is not None else "-"
+        page.text(margin_x + cols[9][1] + 5, ty, ports_str, size=7.8, font="F3", color="#334155")
+        cur_y += row_h
+
+    total_pages = len(pages)
+    for i, p in enumerate(pages, start=1):
+        p.line(margin_x, PAGE_H - 28, PAGE_W - margin_x, PAGE_H - 28, "#cbd5e1", 0.6)
+        p.text(margin_x, PAGE_H - 15, "Legion_Network - Inventaire Matériel SNMP", size=7.5, font="F1", color="#64748b")
+        p.text(PAGE_W - margin_x - 52, PAGE_H - 15, f"Page {i} / {total_pages}", size=7.5, font="F2", color="#475569")
+
+    objects: list[bytes] = []
+
+    def add_obj(body: bytes) -> int:
+        objects.append(body)
+        return len(objects)
+
+    catalog_id = add_obj(b"")
+    pages_id = add_obj(b"")
+    f1_id = add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    f2_id = add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    f3_id = add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>")
+
+    page_ids: list[int] = []
+    for p in pages:
+        compressed = zlib.compress(p.stream_bytes(), level=6)
+        content_id = add_obj(
+            f"<< /Length {len(compressed)} /Filter /FlateDecode >>\nstream\n".encode("ascii")
+            + compressed
+            + b"\nendstream"
+        )
+        page_ids.append(
+            add_obj(
+                f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {PAGE_W:.2f} {PAGE_H:.2f}] "
+                f"/Resources << /Font << /F1 {f1_id} 0 R /F2 {f2_id} 0 R /F3 {f3_id} 0 R >> >> "
+                f"/Contents {content_id} 0 R >>".encode("ascii")
+            )
+        )
+
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    objects[pages_id - 1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode("ascii")
+    objects[catalog_id - 1] = f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode("ascii")
+
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets: list[int] = [0]
+    for idx, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode("ascii"))
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root {catalog_id} 0 R >>\n"
+        f"startxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(out)

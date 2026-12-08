@@ -196,14 +196,20 @@ async def get_topology() -> dict:
 
         snmp_traffic_rows = conn.execute(
             """
-            SELECT host_id, name, config_json, perfdata_json
+            SELECT id, host_id, name, config_json, perfdata_json
             FROM services
             WHERE check_type = 'snmp' AND enabled = 1
             """
         ).fetchall()
 
-    # Build per-host interface traffic lookup: host_key -> [(iface_name, rx_mbps, tx_mbps)]
-    traffic_by_host: dict[str, list[tuple[str, float, float]]] = {}
+        ping_rows = conn.execute(
+            "SELECT id, host_id FROM services WHERE check_type = 'ping' AND enabled = 1"
+        ).fetchall()
+
+    ping_service_by_host: dict[str, int] = {f"host:{r['host_id']}": int(r["id"]) for r in ping_rows}
+
+    # Build per-host interface traffic lookup: host_key -> [(service_id, iface_name, rx_mbps, tx_mbps)]
+    traffic_by_host: dict[str, list[tuple[int, str, float, float]]] = {}
     for sr in snmp_traffic_rows:
         try:
             perf = json.loads(sr["perfdata_json"] or "{}")
@@ -217,7 +223,7 @@ async def get_topology() -> dict:
         rx_v = float(perf.get("rx_mbps") or 0.0)
         tx_v = float(perf.get("tx_mbps") or 0.0)
         hk = f"host:{sr['host_id']}"
-        traffic_by_host.setdefault(hk, []).append((iface_name, rx_v, tx_v))
+        traffic_by_host.setdefault(hk, []).append((int(sr["id"]), iface_name, rx_v, tx_v))
 
     nodes = []
     status_by_key: dict[str, str] = {}
@@ -337,21 +343,25 @@ async def get_topology() -> dict:
         # Match live SNMP interface Rx/Tx throughput on either endpoint port
         rx_mbps: Optional[float] = None
         tx_mbps: Optional[float] = None
+        traffic_service_id: Optional[int] = None
         for endpoint_key, endpoint_port in (
             (s_key, ld.get("source_port") or ""),
             (t_key, ld.get("target_port") or ""),
         ):
             if not endpoint_port:
                 continue
-            for iface_name, r_v, t_v in traffic_by_host.get(endpoint_key, []):
+            for sid, iface_name, r_v, t_v in traffic_by_host.get(endpoint_key, []):
                 if _port_matches(endpoint_port, iface_name):
-                    rx_mbps, tx_mbps = round(r_v, 3), round(t_v, 3)
+                    traffic_service_id = sid
+                    rx_mbps, tx_mbps = round(r_v, 6), round(t_v, 6)
                     break
             if rx_mbps is not None:
                 break
 
         ld["rx_mbps"] = round(rx_mbps, 6) if rx_mbps is not None else None
         ld["tx_mbps"] = round(tx_mbps, 6) if tx_mbps is not None else None
+        ld["traffic_service_id"] = traffic_service_id
+        ld["ping_service_id"] = ping_service_by_host.get(s_key) or ping_service_by_host.get(t_key)
         ld["traffic_label"] = (
             f"↓ {_short_rate(rx_mbps)}  ↑ {_short_rate(tx_mbps or 0.0)}"
             if rx_mbps is not None
