@@ -6,31 +6,48 @@ import json
 import sqlite3
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from ..database import db_session
 from ..models import NotificationChannelCreate, NotificationChannelUpdate
 from ..notifier import send_channel_message
+from ..settings_store import get_setting, set_setting
 from ..vault import ENC_PREFIX, encrypt_field
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
 
+_SECRET_CONFIG_FIELDS = ("password", "bot_token")
+
+DEFAULT_ESCALATION_POLICY: dict = {
+    "enabled": False,
+    "delay_minutes": 15,
+    "channel_ids": [],
+}
+
+
+class EscalationPolicyUpdate(BaseModel):
+    enabled: bool = False
+    delay_minutes: int = Field(default=15, ge=1, le=1440)
+    channel_ids: list[int] = Field(default_factory=list)
+
 
 def _prepare_config_for_storage(config: dict, existing_config: dict | None = None) -> dict:
-    """Encrypt sensitive fields (SMTP password) and preserve existing secret on blank updates."""
+    """Encrypt sensitive fields (SMTP password, Telegram bot_token) and preserve existing secrets on blank updates."""
     out = dict(config or {})
-    out.pop("has_password", None)
-    incoming_pw = str(out.get("password") or "")
-    if incoming_pw.strip():
-        out["password"] = encrypt_field(incoming_pw)
-    elif existing_config and str(existing_config.get("password") or "").strip():
-        out["password"] = encrypt_field(str(existing_config["password"]))
-    elif "password" in out:
-        out["password"] = ""
+    for field in _SECRET_CONFIG_FIELDS:
+        out.pop(f"has_{field}", None)
+        incoming = str(out.get(field) or "")
+        if incoming.strip():
+            out[field] = encrypt_field(incoming)
+        elif existing_config and str(existing_config.get(field) or "").strip():
+            out[field] = encrypt_field(str(existing_config[field]))
+        elif field in out:
+            out[field] = ""
     return out
 
 
 def migrate_plaintext_channel_secrets() -> int:
-    """Encrypt any legacy plaintext SMTP passwords already stored in notification_channels."""
+    """Encrypt any legacy plaintext secrets already stored in notification_channels."""
     migrated = 0
     with db_session() as conn:
         rows = conn.execute("SELECT id, config_json FROM notification_channels").fetchall()
@@ -39,9 +56,13 @@ def migrate_plaintext_channel_secrets() -> int:
                 cfg = json.loads(row["config_json"] or "{}")
             except Exception:
                 continue
-            pw = str(cfg.get("password") or "")
-            if pw.strip() and not pw.startswith(ENC_PREFIX):
-                cfg["password"] = encrypt_field(pw)
+            changed = False
+            for field in _SECRET_CONFIG_FIELDS:
+                val = str(cfg.get(field) or "")
+                if val.strip() and not val.startswith(ENC_PREFIX):
+                    cfg[field] = encrypt_field(val)
+                    changed = True
+            if changed:
                 conn.execute(
                     "UPDATE notification_channels SET config_json = ? WHERE id = ?",
                     (json.dumps(cfg), row["id"]),
@@ -61,6 +82,10 @@ def _serialize_channel(row: sqlite3.Row) -> dict:
         if "password" in cfg or d.get("channel_type") == "email":
             cfg["has_password"] = bool(raw_pw.strip())
             cfg["password"] = ""
+        raw_tok = str(cfg.get("bot_token") or "")
+        if "bot_token" in cfg or d.get("channel_type") == "telegram":
+            cfg["has_bot_token"] = bool(raw_tok.strip())
+            cfg["bot_token"] = ""
     d["config"] = cfg
     return d
 
@@ -168,3 +193,21 @@ async def list_notification_logs(limit: int = 80) -> list[dict]:
             (min(limit, 300),),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+@router.get("/escalation")
+async def get_escalation_policy() -> dict:
+    return get_setting("escalation_policy", DEFAULT_ESCALATION_POLICY)
+
+
+@router.put("/escalation")
+async def update_escalation_policy(payload: EscalationPolicyUpdate) -> dict:
+    clean_ids = sorted({int(cid) for cid in payload.channel_ids if int(cid) > 0})
+    return set_setting(
+        "escalation_policy",
+        {
+            "enabled": bool(payload.enabled),
+            "delay_minutes": int(payload.delay_minutes),
+            "channel_ids": clean_ids,
+        },
+    )

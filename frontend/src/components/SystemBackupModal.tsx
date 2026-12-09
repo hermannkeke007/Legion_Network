@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { CheckCircle2, DatabaseBackup, Download, Loader2, Lock, ShieldCheck, Upload, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, CloudUpload, DatabaseBackup, Download, Loader2, Lock, ShieldCheck, Upload, X } from 'lucide-react';
 import { api } from '../api';
 
 interface SystemBackupModalProps {
@@ -14,7 +14,33 @@ export const SystemBackupModal: React.FC<SystemBackupModalProps> = ({ onClose, o
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showSftp, setShowSftp] = useState(false);
+  const [sftpHost, setSftpHost] = useState('');
+  const [sftpPort, setSftpPort] = useState(22);
+  const [sftpUser, setSftpUser] = useState('');
+  const [sftpPass, setSftpPass] = useState('');
+  const [sftpDir, setSftpDir] = useState('/backups/legion_network');
+  const [sftpEncPass, setSftpEncPass] = useState('');
+  const [sftpEnabled, setSftpEnabled] = useState(false);
+  const [sftpFreq, setSftpFreq] = useState<'daily' | 'weekly'>('weekly');
+  const [sftpStatus, setSftpStatus] = useState('');
+  const [sftpBusy, setSftpBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    api
+      .getSftpBackupConfig()
+      .then((c) => {
+        setSftpHost(c.host || '');
+        setSftpPort(c.port || 22);
+        setSftpUser(c.username || '');
+        setSftpDir(c.remote_dir || '/backups/legion_network');
+        setSftpEnabled(Boolean(c.enabled));
+        setSftpFreq(c.frequency === 'daily' ? 'daily' : 'weekly');
+        setSftpStatus(c.last_status || '');
+      })
+      .catch(() => {});
+  }, []);
 
   const handleExport = async () => {
     setExporting(true);
@@ -137,7 +163,7 @@ export const SystemBackupModal: React.FC<SystemBackupModalProps> = ({ onClose, o
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5 text-xs shadow-2xl"
+        className="max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 text-xs shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2 text-sm font-bold text-white">
@@ -258,6 +284,137 @@ export const SystemBackupModal: React.FC<SystemBackupModalProps> = ({ onClose, o
             )}
             {restoring ? 'Restauration en cours...' : 'Choisir un fichier (.zip ou .legionbak)'}
           </button>
+        </div>
+
+        {/* Off-Site 3-2-1 SFTP / NAS Section */}
+        <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+          <button
+            type="button"
+            onClick={() => setShowSftp((v) => !v)}
+            className="flex w-full items-center justify-between font-semibold text-white"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <CloudUpload className="h-3.5 w-3.5 text-indigo-400" />
+              3. Export distant SFTP / NAS (règle 3-2-1)
+            </span>
+            <span className="text-[10px] text-slate-400">{showSftp ? 'Masquer' : 'Configurer'}</span>
+          </button>
+
+          {showSftp && (
+            <div className="space-y-2 pt-1">
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  value={sftpHost}
+                  onChange={(e) => setSftpHost(e.target.value)}
+                  placeholder="IP / NAS SFTP"
+                  className="col-span-2 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+                />
+                <input
+                  type="number"
+                  value={sftpPort}
+                  onChange={(e) => setSftpPort(Number(e.target.value) || 22)}
+                  placeholder="22"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={sftpUser}
+                  onChange={(e) => setSftpUser(e.target.value)}
+                  placeholder="Utilisateur SFTP"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                />
+                <input
+                  type="password"
+                  value={sftpPass}
+                  onChange={(e) => setSftpPass(e.target.value)}
+                  placeholder="Mot de passe SFTP"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                />
+              </div>
+              <input
+                value={sftpDir}
+                onChange={(e) => setSftpDir(e.target.value)}
+                placeholder="/backups/legion_network"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+              />
+              <input
+                type="password"
+                value={sftpEncPass}
+                onChange={(e) => setSftpEncPass(e.target.value)}
+                placeholder="Mot de passe chiffrement .legionbak (optionnel)"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+              />
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={sftpEnabled}
+                    onChange={(e) => setSftpEnabled(e.target.checked)}
+                  />
+                  Envoi auto
+                </label>
+                <select
+                  value={sftpFreq}
+                  onChange={(e) => setSftpFreq(e.target.value as 'daily' | 'weekly')}
+                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px]"
+                >
+                  <option value="weekly">Hebdomadaire (Dim 03h)</option>
+                  <option value="daily">Quotidien (03h)</option>
+                </select>
+              </div>
+              {sftpStatus && <div className="text-[10px] text-slate-400">Dernier statut : {sftpStatus}</div>}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={sftpBusy}
+                  onClick={async () => {
+                    setSftpBusy(true);
+                    try {
+                      await api.saveSftpBackupConfig({
+                        enabled: sftpEnabled,
+                        host: sftpHost,
+                        port: sftpPort,
+                        username: sftpUser,
+                        password: sftpPass,
+                        remote_dir: sftpDir,
+                        include_secrets: includeSecrets,
+                        encrypt_password: sftpEncPass,
+                        frequency: sftpFreq,
+                      });
+                      setMsg({ ok: true, text: 'Configuration SFTP enregistrée (mots de passe chiffrés).' });
+                    } catch (err) {
+                      setMsg({ ok: false, text: err instanceof Error ? err.message : 'Erreur SFTP' });
+                    } finally {
+                      setSftpBusy(false);
+                    }
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  Enregistrer
+                </button>
+                <button
+                  type="button"
+                  disabled={sftpBusy || !sftpHost.trim()}
+                  onClick={async () => {
+                    setSftpBusy(true);
+                    try {
+                      const r = await api.pushSftpBackupNow();
+                      setSftpStatus(`OK (${r.filename})`);
+                      setMsg({ ok: true, text: `Archive envoyée vers ${r.host}:${r.remote_path}` });
+                    } catch (err) {
+                      setMsg({ ok: false, text: err instanceof Error ? err.message : 'Échec SFTP' });
+                    } finally {
+                      setSftpBusy(false);
+                    }
+                  }}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {sftpBusy ? 'Envoi...' : 'Envoyer SFTP'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

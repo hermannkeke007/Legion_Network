@@ -730,3 +730,272 @@ def test_security_hardening_auth_ws_smtp_backup_and_retention(
             assert purge_stats["check_results_deleted"] >= 1
 
     asyncio.run(_run())
+
+
+def test_phase1_noc_telegram_escalation_bgp_ospf_and_cdp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup_db(tmp_path, monkeypatch)
+    import json
+
+    from app.checks.snmp_check import SNMP_PRESETS, run_snmp_check
+    from app.database import db_session
+    from app.main import app
+    from app.scheduler import run_incident_escalations
+    from app.vault import ENC_PREFIX, decrypt_field
+
+    assert any(p["id"] == "bgp_peers" for p in SNMP_PRESETS)
+    assert any(p["id"] == "ospf_neighbors" for p in SNMP_PRESETS)
+
+    async def _run():
+        # 1. BGP & OSPF simulated SNMP watch checks
+        bgp_ok = await run_snmp_check(
+            "10.0.0.1", {"oid": "1.3.6.1.2.1.15.3.1.2", "mode": "bgp_peers"}, is_simulated=True, sim_profile="healthy"
+        )
+        assert bgp_ok.status == "OK" and "BGP OK" in bgp_ok.output
+
+        bgp_crit = await run_snmp_check(
+            "10.0.0.1", {"oid": "1.3.6.1.2.1.15.3.1.2", "mode": "bgp_peers"}, is_simulated=True, sim_profile="critical"
+        )
+        assert bgp_crit.status == "CRITICAL" and "BGP CRITICAL" in bgp_crit.output
+
+        ospf_ok = await run_snmp_check(
+            "10.0.0.1", {"oid": "1.3.6.1.2.1.14.10.1.6", "mode": "ospf_neighbors"}, is_simulated=True, sim_profile="healthy"
+        )
+        assert ospf_ok.status == "OK" and "OSPF OK" in ospf_ok.output
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 2. Telegram channel with encrypted & masked bot_token
+            tg = await client.post(
+                "/api/notifications/channels",
+                json={
+                    "name": "Telegram NOC",
+                    "channel_type": "telegram",
+                    "enabled": True,
+                    "config": {"bot_token": "999888777:AAFakeTokenSecret", "chat_id": "-100123456"},
+                },
+            )
+            assert tg.status_code == 201
+            tg_body = tg.json()
+            assert tg_body["config"]["bot_token"] == ""
+            assert tg_body["config"]["has_bot_token"] is True
+            assert "AAFakeTokenSecret" not in str(tg_body)
+
+            with db_session() as conn:
+                raw_cfg = json.loads(
+                    conn.execute(
+                        "SELECT config_json FROM notification_channels WHERE id = ?",
+                        (tg_body["id"],),
+                    ).fetchone()["config_json"]
+                )
+            assert raw_cfg["bot_token"].startswith(ENC_PREFIX)
+            assert decrypt_field(raw_cfg["bot_token"]) == "999888777:AAFakeTokenSecret"
+
+            # 3. Escalation policy N1 -> N2
+            esc_put = await client.put(
+                "/api/notifications/escalation",
+                json={"enabled": True, "delay_minutes": 10, "channel_ids": [tg_body["id"]]},
+            )
+            assert esc_put.status_code == 200
+            assert esc_put.json()["enabled"] is True
+
+            # Insert an unacknowledged CRITICAL incident older than 10 minutes
+            with db_session() as conn:
+                h_row = conn.execute("SELECT id, name FROM hosts LIMIT 1").fetchone()
+                conn.execute(
+                    """
+                    INSERT INTO incidents (host_id, service_id, severity, status, summary, output, started_at, escalated)
+                    VALUES (?, NULL, 'CRITICAL', 'OPEN', 'BGP peer down', 'BGP CRITICAL - peer unreachable', datetime('now', '-30 minutes'), 0)
+                    """,
+                    (h_row["id"],),
+                )
+            # Trigger escalation (mocking Telegram HTTP call is not needed because send_channel_message handles errors gracefully and still marks escalated=1)
+            esc_count = await run_incident_escalations()
+            assert esc_count >= 1
+            # Second run must NOT re-escalate the same incident
+            assert await run_incident_escalations() == 0
+
+            # 4. CDP/LLDP Auto-Discovery endpoint
+            cdp = await client.post("/api/topology/auto-discover-links", json={"community": "public"})
+            assert cdp.status_code == 200
+            assert "scanned_hosts" in cdp.json() and "links_created" in cdp.json()
+
+    asyncio.run(_run())
+
+
+def test_phase2_rbac_audit_recurring_downtimes_and_compare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup_db(tmp_path, monkeypatch)
+    from datetime import datetime
+
+    from app.main import app
+    from app.scheduler import run_recurring_downtimes
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Multi-host comparison endpoint
+            svcs = (await client.get("/api/services")).json()
+            ids_str = ",".join(str(s["id"]) for s in svcs[:3])
+            cmp_res = await client.get(f"/api/services/compare?service_ids={ids_str}&hours=24")
+            assert cmp_res.status_code == 200
+            assert len(cmp_res.json()["series"]) == 3
+
+            # 2. Recurring downtime CRUD + scheduler execution
+            hosts = (await client.get("/api/hosts")).json()
+            hid = hosts[0]["id"]
+            rec = await client.post(
+                "/api/downtimes/recurring",
+                json={
+                    "name": "Nightly Window",
+                    "host_id": hid,
+                    "day_of_week": -1,
+                    "start_hhmm": "00:00",
+                    "duration_minutes": 45,
+                    "reason": "Automated maintenance",
+                },
+            )
+            assert rec.status_code == 201
+            rec_id = rec.json()["id"]
+            assert run_recurring_downtimes(datetime(2026, 12, 9, 3, 0)) == 1
+            # Same day must not apply twice
+            assert run_recurring_downtimes(datetime(2026, 12, 9, 4, 0)) == 0
+            assert (await client.delete(f"/api/downtimes/recurring/{rec_id}")).status_code == 200
+
+            # 3. RBAC multi-user enforcement (admin vs operator vs viewer)
+            setup = await client.post(
+                "/api/auth/setup",
+                json={"username": "boss", "password": "AdminPassword123!"},
+            )
+            assert setup.status_code == 200
+            admin_tok = setup.json()["token"]
+            admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+
+            v_res = await client.post(
+                "/api/auth/users",
+                json={"username": "noc-viewer", "password": "ViewerPassword!", "role": "viewer"},
+                headers=admin_hdr,
+            )
+            assert v_res.status_code == 201
+
+            o_res = await client.post(
+                "/api/auth/users",
+                json={"username": "noc-op", "password": "OperatorPassword!", "role": "operator"},
+                headers=admin_hdr,
+            )
+            assert o_res.status_code == 201
+
+            v_login = await client.post(
+                "/api/auth/login", json={"username": "noc-viewer", "password": "ViewerPassword!"}
+            )
+            assert v_login.status_code == 200
+            assert v_login.json()["role"] == "viewer"
+            v_hdr = {"Authorization": f"Bearer {v_login.json()['token']}"}
+
+            # Viewer can GET overview, but cannot POST, cannot download system backup, and cannot open /ws/ssh
+            assert (await client.get("/api/overview", headers=v_hdr)).status_code == 200
+            assert (await client.get("/api/system/backup.zip", headers=v_hdr)).status_code == 403
+            from starlette.testclient import TestClient
+            from starlette.websockets import WebSocketDisconnect
+
+            sync_client = TestClient(app)
+            with pytest.raises(WebSocketDisconnect) as exc_v_ssh:
+                with sync_client.websocket_connect(f"/ws/ssh?token={v_login.json()['token']}"):
+                    pass
+            assert exc_v_ssh.value.code == 4403
+
+            assert (
+                await client.post(
+                    "/api/hosts",
+                    json={"name": "blocked-host", "address": "10.0.0.99"},
+                    headers=v_hdr,
+                )
+            ).status_code == 403
+
+            # Operator can create downtime but cannot delete hosts
+            o_login = await client.post(
+                "/api/auth/login", json={"username": "noc-op", "password": "OperatorPassword!"}
+            )
+            assert o_login.status_code == 200
+            o_hdr = {"Authorization": f"Bearer {o_login.json()['token']}"}
+            assert (await client.delete(f"/api/hosts/{hid}", headers=o_hdr)).status_code == 403
+            dt_ok = await client.post(
+                "/api/downtimes",
+                json={"host_id": hid, "author": "noc-op", "reason": "Op maintenance", "duration_minutes": 15},
+                headers=o_hdr,
+            )
+            assert dt_ok.status_code == 201
+
+            # 4. Audit logs must be admin-only (401 unauth, 403 viewer, 200 admin)
+            assert (await client.get("/api/auth/audit-logs")).status_code == 401
+            assert (await client.get("/api/auth/audit-logs", headers=v_hdr)).status_code == 403
+            logs = (await client.get("/api/auth/audit-logs", headers=admin_hdr)).json()
+            assert len(logs) >= 3
+            assert any(l["action"] == "LOGIN_SUCCESS" for l in logs)
+
+            # Cleanup auth
+            await client.post(
+                "/api/auth/disable", json={"password": "AdminPassword123!"}, headers=admin_hdr
+            )
+
+    asyncio.run(_run())
+
+
+def test_phase3_templates_and_sftp_backup_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _setup_db(tmp_path, monkeypatch)
+    from app.main import app
+    from app.routers.ssh import render_command_template
+
+    # 1. Command template variable substitution
+    rendered = render_command_template(
+        [
+            "hostname {{ hostname }}",
+            "banner motd ^C {{ name }} ({{ ip }}) grp={{ group }} ^C",
+            "ntp server {{ ntp_server }}",
+            "vlan {{ vlan_id }}",
+        ],
+        target_name="Router_Core",
+        target_ip="10.0.0.1",
+        host_group="Backbone",
+        port=22,
+        custom_vars={"ntp_server": "192.168.1.10", "vlan_id": "100"},
+    )
+    assert rendered == [
+        "hostname Router_Core",
+        "banner motd ^C Router_Core (10.0.0.1) grp=Backbone ^C",
+        "ntp server 192.168.1.10",
+        "vlan 100",
+    ]
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 2. SFTP 3-2-1 backup config encrypts & masks passwords
+            put_res = await client.put(
+                "/api/system/backup/sftp-config",
+                json={
+                    "enabled": True,
+                    "host": "192.168.1.250",
+                    "port": 22,
+                    "username": "backupuser",
+                    "password": "SftpSuperSecret!",
+                    "remote_dir": "/nas/legion",
+                    "include_secrets": True,
+                    "encrypt_password": "ArchiveEncPassword!",
+                    "frequency": "weekly",
+                },
+            )
+            assert put_res.status_code == 200
+            body = put_res.json()
+            assert body["has_password"] is True
+            assert body["has_encrypt_password"] is True
+            assert body["password"] == ""
+            assert body["encrypt_password"] == ""
+            assert "SftpSuperSecret!" not in str(body)
+            assert "ArchiveEncPassword!" not in str(body)
+
+    asyncio.run(_run())

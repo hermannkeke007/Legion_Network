@@ -246,9 +246,20 @@ Va dans le menu **Notifications → + Nouveau Canal**.
    - Coche **`WARNING`**, **`CRITICAL`**, **`RECOVERY (OK)`** selon tes besoins → **Enregistrer le canal**.
 4. **Tester** : clique sur **`Tester`** → vérifie dans ta boîte de réception que l'e-mail HTML **Legion_Network** arrive bien et que la ligne apparaît en vert dans **Historique des envois**.
 
-### Option B — Configurer Discord / Slack / Microsoft Teams / Webhook
+### Option B — Configurer Telegram Bot (Alertes mobiles instantanées)
+1. Ouvre Telegram et parle à **`@BotFather`** → commande `/newbot` → copie le **Bot Token** (ex. `123456789:ABCdef...`).
+2. Parle à **`@userinfobot`** pour récupérer ton **Chat ID** (ou l'ID d'un groupe Telegram commençant par `-100...`).
+3. Envoie `/start` à ton nouveau bot.
+4. Dans Legion_Network : **Notifications → + Nouveau Canal → Type : `Telegram Bot`** → colle le **Bot Token** et le **Chat ID** → **Enregistrer** → **Tester**.
+   *(Le Bot Token est chiffré en base via Fernet AES et n'est jamais réaffiché en clair.)*
+
+### Option C — Configurer Discord / Slack / Microsoft Teams / Webhook
 - **Discord** : dans ton serveur Discord → *Paramètres du salon → Intégrations → Webhooks → Nouveau Webhook → Copier l'URL*, puis colle-la dans Legion_Network (`Type : Discord Webhook`) → **Enregistrer** → **Tester**.
 - **Slack / Teams / Webhook JSON** : même principe avec l'URL Incoming Webhook correspondante.
+
+### Option D — Filtrage par service & Escalade automatique N1 → N2
+- **Filtrage par service** : sur chaque canal, clique sur **`Services`** pour choisir exactement quels hôtes ou sondes déclenchent une alerte sur ce canal (ex. uniquement les routeurs Core sur Telegram).
+- **Escalade automatique Niveau 1 → Niveau 2** : dans le panneau **Escalade automatique d'incidents** (en bas de la page *Notifications*), active l'escalade, choisis un délai (ex. `15` minutes) et sélectionne les canaux N2. Si un incident `CRITICAL` ou `DOWN` reste non acquitté et hors maintenance au-delà du délai, une alerte prioritaire **`[ESCALADE N2]`** est envoyée automatiquement.
 
 ### Quand les alertes partent-elles automatiquement ?
 - **1 alerte** lorsqu'un service passe en **`HARD CRITICAL`** ou **`HARD WARNING`** (après 3 checks consécutifs en erreur).
@@ -257,16 +268,109 @@ Va dans le menu **Notifications → + Nouveau Canal**.
 
 ---
 
-## Module 10 — Accès à distance sécurisé & Sauvegarde des données
+## Module 10 — Sondes Avancées (BGP/OSPF) & Découverte Topologique CDP/LLDP
 
-### Accéder à Legion_Network de n'importe où
-> ⚠️ **Ne fais jamais de redirection de port (NAT) directe du port `8000` sur Internet.**
+### Superviser BGP et OSPF par SNMP
+Dans **Hôtes / Services → + Ajouter un service → Type `SNMP`**, choisis l'un des presets de la catégorie **Routage BGP / OSPF** :
+- **BGP Peer Sessions (`1.3.6.1.2.1.15.3.1.2`)** : parcourt automatiquement la table `bgpPeerState` et passe en **`CRITICAL`** dès qu'une session BGP n'est plus `Established` (en listant l'IP du voisin tombé).
+- **OSPF Neighbors Full (`1.3.6.1.2.1.14.10.1.6`)** : parcourt `ospfNbrState` et alerte dès qu'un voisin OSPF quitte l'état `Full`.
 
-Privilégie toujours un tunnel chiffré :
-1. **VPN WireGuard / MikroTik Back To Home** : active ton VPN depuis ton téléphone/PC portable puis ouvre `http://<IP-LAN-serveur>:8000`.
-2. **Tailscale** : installe Tailscale sur le serveur et sur tes appareils, puis accède via l'IP privée `100.x.y.z:8000`.
+### Découverte automatique des câbles (CDP / LLDP)
+Dans **Carte Réseau**, clique sur **`CDP / LLDP Auto`** : Legion_Network interroge en parallèle les tables **CDP** (Cisco) et **LLDP** (IEEE 802.1AB) de tous tes équipements supervisés via SNMP et trace automatiquement les liens physiques manquants sur la topologie.
 
-### Sauvegarder ton installation
-Pour sauvegarder ou migrer **Legion_Network** vers un autre PC/serveur, il suffit de copier ces **2 fichiers** (gardés hors Git par sécurité) :
-- `backend/data/netpulse.db` *(inventaire, carte, câblages, historique, SLA, canaux de notification)*
-- `backend/data/.vault.key` *(clé de chiffrement AES du coffre SSH)*
+---
+
+## Module 11 — Gouvernance, Multi-Utilisateurs (RBAC), Comparateur & Maintenances Récurrentes
+
+Ouvre l'onglet **`Gouvernance & Audit`** dans la barre latérale :
+
+1. **Comparateur Multi-Hôtes** : sélectionne jusqu'à **6 services** (ex. latence Ping de tes routeurs Core) et compare leurs courbes sur `6h`, `24h` ou `7 jours` (avec moyenne / min / max).
+2. **Utilisateurs & Rôles (RBAC)** :
+   - Active d'abord l'authentification via le bouton **Sécurité** (cadenas en haut à droite).
+   - Crée ensuite des comptes supplémentaires avec 3 niveaux de droits :
+     - **`admin`** : accès complet (configuration, SSH, sauvegardes, gestion des comptes, audit).
+     - **`operator`** : peut consulter, acquitter des incidents, forcer des checks et créer des downtimes — bloqué sur les suppressions, SSH et restaurations.
+     - **`viewer`** : lecture seule stricte (idéal pour un écran NOC / wallboard).
+3. **Maintenances Récurrentes (Recurring Downtimes)** : planifie des fenêtres automatiques (ex. *Tous les dimanches à 02:00 pendant 60 min*) pour supprimer les fausses alertes pendant tes sauvegardes ou mises à jour hebdomadaires.
+4. **Journal d'Audit (Audit Log)** : historique filtrable de toutes les connexions (`LOGIN_SUCCESS` / `LOGIN_FAILED`) et de toutes les actions d'écriture (`POST` / `PUT` / `DELETE`) avec utilisateur, rôle, IP et code HTTP *(réservé aux administrateurs)*.
+
+---
+
+## Module 12 — Templates SSH avec Variables & Sauvegarde 3-2-1 (`.legionbak` + SFTP/NAS)
+
+### Templates de commandes SSH dynamiques
+Dans **Automatisation → Exécution groupée**, utilise des variables directement dans tes commandes :
+- Variables automatiques par équipement : `{{ hostname }}`, `{{ ip }}`, `{{ group }}`, `{{ port }}`.
+- Variables personnalisées : renseigne le champ *Variables personnalisées* (ex. `ntp_server=192.168.1.10, vlan_id=100`) puis utilise `{{ ntp_server }}` ou `{{ vlan_id }}` dans tes commandes.
+
+### Sauvegarde chiffrée (`.legionbak`), Restauration & Export SFTP/NAS (règle 3-2-1)
+Clique sur le bouton **`Sauvegarde`** dans la barre supérieure :
+1. **Exporter** :
+   - **Avec mot de passe** → télécharge un fichier **`.legionbak`** chiffré **AES-256 (PBKDF2 + Fernet)**.
+   - **Sans mot de passe** → télécharge un `.zip` (avec ou sans secrets selon la case cochée).
+2. **Restaurer** : choisis un `.zip` ou `.legionbak` (saisis le mot de passe si chiffré). Une copie de sécurité `netpulse.db.before-restore` est automatiquement créée avant écrasement.
+3. **Export distant SFTP / NAS (3-2-1)** : configure l'IP de ton NAS/serveur SFTP, l'utilisateur, le dossier distant et un mot de passe de chiffrement `.legionbak`, puis active l'envoi automatique (quotidien ou hebdomadaire le dimanche à 03h) ou clique sur **`Envoyer SFTP`** immédiatement.
+
+---
+
+## Module 13 — Mise en production sécurisée & Activation du HTTPS
+
+### Règles de sécurité essentielles
+- **Active l'authentification** (bouton **Sécurité** en haut à droite) dès que Legion_Network est accessible depuis le réseau local ou un serveur.
+- **Ne fais jamais de redirection de port (NAT) directe du port `8000` sur Internet.**
+- Pour l'accès distant privé, privilégie **WireGuard / MikroTik Back To Home** ou **Tailscale**.
+- Une purge automatique de rétention SQLite tourne **1 fois par jour** (conserve 30 jours de `check_results`, 10 000 logs Syslog et 2 000 logs de notifications).
+
+### Activer le HTTPS en 1 minute avec Caddy (recommandé — WebSockets `/ws` et `/ws/ssh` inclus)
+
+#### Option 1 — Docker Compose HTTPS prêt à l'emploi (fichiers inclus dans le dépôt)
+```bash
+# Avec un nom de domaine public (certificat Let's Encrypt automatique) :
+LEGION_DOMAIN=noc.monentreprise.com docker compose -f docker-compose.https.yml up -d --build
+```
+*(Pour un réseau local/IP privée sans domaine, décommente `tls internal` dans `Caddyfile` et mets `LEGION_DOMAIN=https://192.168.1.50`.)*
+
+#### Option 2 — Caddy natif sur Linux (Ubuntu / Debian)
+```bash
+sudo apt install -y caddy
+```
+Édite `/etc/caddy/Caddyfile` :
+```caddyfile
+noc.monentreprise.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+Puis recharge Caddy :
+```bash
+sudo systemctl reload caddy
+```
+
+#### Option 3 — Nginx + Certbot sur Linux
+Crée `/etc/nginx/sites-available/legion-network` :
+```nginx
+server {
+    listen 80;
+    server_name noc.monentreprise.com;
+    client_max_body_size 110M;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+Active et passe en HTTPS automatique :
+```bash
+sudo ln -s /etc/nginx/sites-available/legion-network /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d noc.monentreprise.com
+```
+
+> **Astuce :** une fois Caddy ou Nginx en place, fais écouter Legion_Network sur `127.0.0.1:8000` uniquement pour empêcher tout accès HTTP direct non chiffré.

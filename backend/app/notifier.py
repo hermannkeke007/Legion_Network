@@ -58,6 +58,41 @@ async def send_channel_message(
                 host_meta,
             )
             success = True
+        elif ch_type == "telegram":
+            bot_token = decrypt_field(str(config.get("bot_token") or "")).strip()
+            chat_id = str(config.get("chat_id") or "").strip()
+            if not bot_token or not chat_id:
+                raise ValueError("Le Bot Token Telegram et le Chat ID sont obligatoires.")
+            host_meta = _lookup_host_meta(host_name)
+            ip_str = host_meta.get("address") or "-"
+            sev_up = (severity or "INFO").upper()
+            emoji = (
+                "🔴" if sev_up in ("CRITICAL", "DOWN")
+                else "🟠" if sev_up == "WARNING"
+                else "🟢" if sev_up in ("OK", "RECOVERY")
+                else "🔵"
+            )
+            tg_text = (
+                f"{emoji} <b>[Legion_Network — {html.escape(sev_up)}]</b>\n"
+                f"<b>Équipement :</b> {html.escape(host_name)} (<code>{html.escape(ip_str)}</code>)\n"
+                f"<b>Service :</b> {html.escape(service_name or '-')}\n"
+                f"<b>Détail :</b> <code>{html.escape(message)}</code>"
+            )
+            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    url,
+                    json={
+                        "chat_id": chat_id,
+                        "text": tg_text,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                    },
+                )
+                if 200 <= resp.status_code < 300:
+                    success = True
+                else:
+                    error_detail = f"Telegram HTTP {resp.status_code}: {resp.text[:200]}"
         else:
             url = str(config.get("webhook_url") or config.get("url") or "").strip()
             if not url:

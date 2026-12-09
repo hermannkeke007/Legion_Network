@@ -1,0 +1,19 @@
+# Legion_Network — Reverse Proxy HTTPS (Caddy)
+#
+# Usage 1 (Nom de domaine public — certificat Let's Encrypt automatique) :
+#   Remplace `{$LEGION_DOMAIN:localhost}` par ton domaine, ex: noc.monentreprise.com
+#
+# Usage 2 (Réseau local / IP privée sans domaine public) :
+#   Décommente `tls internal` ci-dessous et mets ton IP, ex: https://192.168.1.50
+#
+{$LEGION_DOMAIN:localhost} {
+    # Décommente la ligne suivante pour un certificat TLS interne (LAN / IP privée) :
+    # tls internal
+
+    encode gzip zstd
+
+    # Reverse proxy vers Legion_Network (supporte automatiquement WebSockets /ws et /ws/ssh)
+    reverse_proxy legion-network:8000 {
+        header_up X-Real-IP {remote_host}
+    }
+}

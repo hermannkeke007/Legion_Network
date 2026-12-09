@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from ..database import db_session
 from ..models import AcknowledgeRequest, CommentCreate, DowntimeCreate
@@ -150,3 +151,75 @@ async def cancel_downtime(downtime_id: int) -> dict:
             raise HTTPException(status_code=404, detail="Downtime not found")
     await poller._sync_downtimes()
     return {"cancelled": True, "downtime_id": downtime_id}
+
+
+class RecurringDowntimeCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    host_id: int
+    service_id: Optional[int] = None
+    day_of_week: int = Field(default=-1, ge=-1, le=6)  # -1=daily, 0=Mon..6=Sun
+    start_hhmm: str = Field(default="02:00", pattern=r"^\d{2}:\d{2}$")
+    duration_minutes: int = Field(default=60, ge=5, le=1440)
+    reason: str = Field(default="Maintenance planifiée", max_length=300)
+    enabled: bool = True
+
+
+@router.get("/downtimes/recurring")
+async def list_recurring_downtimes() -> list[dict]:
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT r.*, h.name AS host_name, s.name AS service_name
+            FROM recurring_downtimes r
+            JOIN hosts h ON h.id = r.host_id
+            LEFT JOIN services s ON s.id = r.service_id
+            ORDER BY r.id DESC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/downtimes/recurring", status_code=201)
+async def create_recurring_downtime(payload: RecurringDowntimeCreate) -> dict:
+    with db_session() as conn:
+        h = conn.execute("SELECT id FROM hosts WHERE id = ?", (payload.host_id,)).fetchone()
+        if not h:
+            raise HTTPException(status_code=404, detail="Hôte introuvable")
+        cur = conn.execute(
+            """
+            INSERT INTO recurring_downtimes (
+                name, host_id, service_id, day_of_week, start_hhmm,
+                duration_minutes, reason, enabled
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.name.strip(),
+                payload.host_id,
+                payload.service_id,
+                payload.day_of_week,
+                payload.start_hhmm,
+                payload.duration_minutes,
+                payload.reason.strip(),
+                1 if payload.enabled else 0,
+            ),
+        )
+        row = conn.execute(
+            """
+            SELECT r.*, h.name AS host_name, s.name AS service_name
+            FROM recurring_downtimes r
+            JOIN hosts h ON h.id = r.host_id
+            LEFT JOIN services s ON s.id = r.service_id
+            WHERE r.id = ?
+            """,
+            (cur.lastrowid,),
+        ).fetchone()
+    return dict(row)
+
+
+@router.delete("/downtimes/recurring/{rec_id}")
+async def delete_recurring_downtime(rec_id: int) -> dict:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM recurring_downtimes WHERE id = ?", (rec_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Plage récurrente introuvable")
+    return {"deleted": True, "id": rec_id}

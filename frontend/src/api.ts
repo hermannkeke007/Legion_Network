@@ -174,6 +174,19 @@ export const api = {
       method: 'POST',
     }),
   listNotificationLogs: () => request<NotificationLog[]>('/api/notifications/logs'),
+  getEscalationPolicy: () =>
+    request<{ enabled: boolean; delay_minutes: number; channel_ids: number[] }>(
+      '/api/notifications/escalation'
+    ),
+  saveEscalationPolicy: (data: {
+    enabled: boolean;
+    delay_minutes: number;
+    channel_ids: number[];
+  }) =>
+    request<{ enabled: boolean; delay_minutes: number; channel_ids: number[] }>(
+      '/api/notifications/escalation',
+      { method: 'PUT', body: JSON.stringify(data) }
+    ),
 
   // Templates & Network Discovery
   listTemplates: () => request<HostTemplate[]>('/api/templates'),
@@ -339,6 +352,22 @@ export const api = {
       skipped_count: number;
       created_interfaces: string[];
     }>(`/api/topology/hosts/${hostId}/sync-snmp-traffic`, { method: 'POST' }),
+  autoDiscoverTopologyLinks: (data?: {
+    community?: string;
+    port?: number;
+    version?: '1' | '2c';
+    timeout?: number;
+  }) =>
+    request<{
+      scanned_hosts: number;
+      snmp_responsive: number;
+      links_discovered: number;
+      links_created: number;
+      details: Array<{ protocol: string; source: string; target: string; remote_port: string }>;
+    }>('/api/topology/auto-discover-links', {
+      method: 'POST',
+      body: JSON.stringify(data || { community: 'public' }),
+    }),
 
   // Config Backups & Diff
   listBackups: (hostId?: number) =>
@@ -484,7 +513,28 @@ export const api = {
       { method: 'POST' }
     ),
 
-  // 1-click System Backup & Restore (.zip / encrypted .legionbak)
+  // 1-click System Backup & Restore (.zip / encrypted .legionbak) + Off-Site SFTP 3-2-1
+  getSftpBackupConfig: () =>
+    request<{
+      enabled: boolean;
+      host: string;
+      port: number;
+      username: string;
+      has_password: boolean;
+      remote_dir: string;
+      include_secrets: boolean;
+      has_encrypt_password: boolean;
+      frequency: 'daily' | 'weekly';
+      last_push_at: string;
+      last_status: string;
+    }>('/api/system/backup/sftp-config'),
+  saveSftpBackupConfig: (data: Record<string, unknown>) =>
+    request('/api/system/backup/sftp-config', { method: 'PUT', body: JSON.stringify(data) }),
+  pushSftpBackupNow: () =>
+    request<{ uploaded: boolean; host: string; remote_path: string; filename: string; size_bytes: number }>(
+      '/api/system/backup/sftp-push',
+      { method: 'POST' }
+    ),
   restoreSystemBackup: (filename: string, zip_base64: string, decrypt_password = '') =>
     request<{
       restored: boolean;
@@ -499,4 +549,74 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ filename, zip_base64, decrypt_password }),
     }),
+
+  // Phase 2: RBAC Users, Audit Logs, Recurring Maintenance & Multi-Host Comparison
+  listUsers: () =>
+    request<Array<{ id: number; username: string; role: 'admin' | 'operator' | 'viewer'; enabled: number; created_at: string }>>(
+      '/api/auth/users'
+    ),
+  createUser: (data: { username: string; password: string; role: 'admin' | 'operator' | 'viewer' }) =>
+    request<{ id: number; username: string; role: string; enabled: number; created_at: string }>(
+      '/api/auth/users',
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+  deleteUser: (id: number) => request(`/api/auth/users/${id}`, { method: 'DELETE' }),
+  listAuditLogs: (search = '', limit = 150) =>
+    request<
+      Array<{
+        id: number;
+        username: string;
+        role: string;
+        action: string;
+        target: string;
+        ip_address: string;
+        status_code: number;
+        details: string;
+        created_at: string;
+      }>
+    >(`/api/auth/audit-logs?limit=${limit}${search ? `&search=${encodeURIComponent(search)}` : ''}`),
+  listRecurringDowntimes: () =>
+    request<
+      Array<{
+        id: number;
+        name: string;
+        host_id: number;
+        host_name: string;
+        service_id: number | null;
+        service_name: string | null;
+        day_of_week: number;
+        start_hhmm: string;
+        duration_minutes: number;
+        reason: string;
+        enabled: number;
+        last_applied_date: string;
+      }>
+    >('/api/downtimes/recurring'),
+  createRecurringDowntime: (data: {
+    name: string;
+    host_id: number;
+    service_id?: number | null;
+    day_of_week: number;
+    start_hhmm: string;
+    duration_minutes: number;
+    reason: string;
+  }) =>
+    request('/api/downtimes/recurring', { method: 'POST', body: JSON.stringify(data) }),
+  deleteRecurringDowntime: (id: number) =>
+    request(`/api/downtimes/recurring/${id}`, { method: 'DELETE' }),
+  compareServices: (serviceIds: number[], hours = 24) =>
+    request<{
+      hours: number;
+      series: Array<{
+        service_id: number;
+        label: string;
+        host_name: string;
+        service_name: string;
+        unit: string;
+        avg: number | null;
+        max: number | null;
+        min: number | null;
+        points: Array<{ checked_at: string; value: number; status: string }>;
+      }>;
+    }>(`/api/services/compare?service_ids=${serviceIds.join(',')}&hours=${hours}`),
 };

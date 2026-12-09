@@ -954,6 +954,25 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ overview, onRefreshG
     await load();
   };
 
+  const [cdpScanning, setCdpScanning] = useState(false);
+  const [cdpResult, setCdpResult] = useState('');
+
+  const handleAutoDiscoverCdpLldp = async () => {
+    setCdpScanning(true);
+    setCdpResult('');
+    try {
+      const res = await api.autoDiscoverTopologyLinks({ community: 'public' });
+      setCdpResult(
+        `CDP/LLDP terminé : ${res.links_created} lien(s) ajouté(s) (${res.links_discovered} détecté(s) sur ${res.snmp_responsive}/${res.scanned_hosts} hôte(s) SNMP).`
+      );
+      await load();
+    } catch (err) {
+      setCdpResult(`Erreur découverte CDP/LLDP : ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCdpScanning(false);
+    }
+  };
+
   const handleAddInternetCloud = async () => {
     const cloudCount = data.nodes.filter((n) => n.kind === 'custom' && n.icon === 'cloud').length;
     await api.createCustomTopologyNode({
@@ -1015,6 +1034,16 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ overview, onRefreshG
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            onClick={handleAutoDiscoverCdpLldp}
+            disabled={cdpScanning}
+            title="Interroge les tables CDP/LLDP via SNMP pour tracer automatiquement les câbles entre tes équipements"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 font-semibold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            {cdpScanning ? 'Scan CDP/LLDP...' : 'CDP / LLDP Auto'}
+          </button>
+
           <button
             onClick={handleAddInternetCloud}
             className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500"
@@ -1202,6 +1231,15 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ overview, onRefreshG
       )}
 
       {/* Add Unmanaged L2 Device Bar */}
+      {cdpResult && (
+        <div className="flex items-center justify-between rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs text-indigo-200">
+          <span>{cdpResult}</span>
+          <button onClick={() => setCdpResult('')} className="ml-3 text-indigo-300 hover:text-white">
+            ✕
+          </button>
+        </div>
+      )}
+
       {showAddCustom && (
         <form
           onSubmit={handleCreateCustom}

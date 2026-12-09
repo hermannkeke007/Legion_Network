@@ -25,19 +25,27 @@ export const NotificationsPage: React.FC = () => {
 
   // Create form state
   const [name, setName] = useState('');
-  const [channelType, setChannelType] = useState<'discord' | 'slack' | 'teams' | 'webhook' | 'email'>('discord');
+  const [channelType, setChannelType] = useState<'discord' | 'slack' | 'teams' | 'webhook' | 'email' | 'telegram'>('discord');
   const [webhookUrl, setWebhookUrl] = useState('');
   const [smtpHost, setSmtpHost] = useState('smtp.gmail.com');
   const [smtpPort, setSmtpPort] = useState(587);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [toEmail, setToEmail] = useState('');
+  const [botToken, setBotToken] = useState('');
+  const [chatId, setChatId] = useState('');
   const [notifyWarn, setNotifyWarn] = useState(true);
   const [notifyCrit, setNotifyCrit] = useState(true);
   const [notifyRec, setNotifyRec] = useState(true);
   const [scopeMode, setScopeMode] = useState<'all' | 'custom'>('all');
   const [selectedServiceIds, setSelectedServiceIds] = useState<number[]>([]);
   const [testResult, setTestResult] = useState<string>('');
+
+  // N1 -> N2 Escalation policy state
+  const [escEnabled, setEscEnabled] = useState(false);
+  const [escDelay, setEscDelay] = useState(15);
+  const [escChannelIds, setEscChannelIds] = useState<number[]>([]);
+  const [savingEsc, setSavingEsc] = useState(false);
 
   // Inline service-scope editor for existing channels
   const [editingScopeChannelId, setEditingScopeChannelId] = useState<number | null>(null);
@@ -46,14 +54,18 @@ export const NotificationsPage: React.FC = () => {
   const [savingScope, setSavingScope] = useState(false);
 
   const load = async () => {
-    const [chs, lg, svcs] = await Promise.all([
+    const [chs, lg, svcs, esc] = await Promise.all([
       api.listChannels(),
       api.listNotificationLogs(),
       api.listServices(),
+      api.getEscalationPolicy().catch(() => ({ enabled: false, delay_minutes: 15, channel_ids: [] })),
     ]);
     setChannels(chs);
     setLogs(lg);
     setServices(svcs);
+    setEscEnabled(Boolean(esc.enabled));
+    setEscDelay(Number(esc.delay_minutes || 15));
+    setEscChannelIds(Array.isArray(esc.channel_ids) ? esc.channel_ids : []);
   };
 
   useEffect(() => {
@@ -91,6 +103,8 @@ export const NotificationsPage: React.FC = () => {
     setUsername('');
     setPassword('');
     setToEmail('');
+    setBotToken('');
+    setChatId('');
     setNotifyWarn(true);
     setNotifyCrit(true);
     setNotifyRec(true);
@@ -113,6 +127,8 @@ export const NotificationsPage: React.FC = () => {
     setUsername(String(cfg.username || ''));
     setPassword(''); // Leave empty to keep existing password
     setToEmail(String(cfg.to_email || ''));
+    setBotToken(''); // Leave empty to keep existing bot token
+    setChatId(String(cfg.chat_id || ''));
     setNotifyWarn(Boolean(ch.notify_on_warning));
     setNotifyCrit(Boolean(ch.notify_on_critical));
     setNotifyRec(Boolean(ch.notify_on_recovery));
@@ -139,7 +155,13 @@ export const NotificationsPage: React.FC = () => {
             use_tls: true,
             service_ids: serviceFilter,
           }
-        : { webhook_url: webhookUrl, service_ids: serviceFilter };
+        : channelType === 'telegram'
+          ? {
+              bot_token: botToken.trim(),
+              chat_id: chatId.trim(),
+              service_ids: serviceFilter,
+            }
+          : { webhook_url: webhookUrl, service_ids: serviceFilter };
 
     if (editingChannelId) {
       await api.updateChannel(editingChannelId, {
@@ -265,6 +287,7 @@ export const NotificationsPage: React.FC = () => {
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
               >
                 <option value="discord">Discord Webhook</option>
+                <option value="telegram">Telegram Bot</option>
                 <option value="slack">Slack Incoming Webhook</option>
                 <option value="teams">Microsoft Teams Webhook</option>
                 <option value="webhook">Webhook JSON générique</option>
@@ -332,6 +355,40 @@ export const NotificationsPage: React.FC = () => {
                 <code className="font-mono">587</code> ou <code className="font-mono">465</code>), ton adresse Gmail complète en{' '}
                 <em>Utilisateur SMTP</em> et un <strong>Mot de passe d'application Google</strong> (16 caractères, généré dans
                 Sécurité du compte Google → Validation en 2 étapes → Mots de passe des applications).
+              </div>
+            </div>
+          ) : channelType === 'telegram' ? (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-slate-400">
+                  {editingChannelId
+                    ? 'Bot Token Telegram (laisser vide pour conserver)'
+                    : 'Bot Token Telegram *'}
+                </label>
+                <input
+                  required={!editingChannelId}
+                  type="password"
+                  value={botToken}
+                  onChange={(e) => setBotToken(e.target.value)}
+                  placeholder="123456789:ABCdefGHIjklMNO..."
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 outline-none focus:border-sky-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">Chat ID (utilisateur ou groupe) *</label>
+                <input
+                  required
+                  value={chatId}
+                  onChange={(e) => setChatId(e.target.value)}
+                  placeholder="ex: 123456789 ou -1001234567890"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 outline-none focus:border-sky-500"
+                />
+              </div>
+              <div className="md:col-span-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-200">
+                <strong>Astuce Telegram :</strong> crée un bot en 30 secondes via{' '}
+                <code className="font-mono">@BotFather</code> pour obtenir le <em>Bot Token</em>, puis récupère ton{' '}
+                <em>Chat ID</em> avec <code className="font-mono">@userinfobot</code> (pense à envoyer{' '}
+                <code className="font-mono">/start</code> à ton bot).
               </div>
             </div>
           ) : (
@@ -723,6 +780,89 @@ export const NotificationsPage: React.FC = () => {
           </div>
           );
         })}
+      </div>
+
+      {/* N1 -> N2 Incident Escalation Policy */}
+      <div className="rounded-xl border border-amber-500/30 bg-slate-900/80 p-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-white">Escalade automatique d'incidents (Niveau 1 → Niveau 2)</h2>
+            <p className="text-[11px] text-slate-400">
+              Si un incident CRITICAL / DOWN reste non acquitté au-delà du délai, une alerte prioritaire [ESCALADE N2] est envoyée aux canaux ci-dessous.
+            </p>
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-semibold text-slate-200">
+            <input
+              type="checkbox"
+              checked={escEnabled}
+              onChange={(e) => setEscEnabled(e.target.checked)}
+            />
+            {escEnabled ? 'Activée' : 'Désactivée'}
+          </label>
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-slate-400">Délai avant escalade (minutes)</label>
+            <input
+              type="number"
+              min={1}
+              max={1440}
+              value={escDelay}
+              onChange={(e) => setEscDelay(Math.max(1, Number(e.target.value) || 15))}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-slate-100"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="mb-1 block text-slate-400">Canaux destinataires Niveau 2</label>
+            <div className="flex flex-wrap gap-2">
+              {channels.map((ch) => (
+                <label
+                  key={ch.id}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] text-slate-200 hover:border-amber-500/50"
+                >
+                  <input
+                    type="checkbox"
+                    checked={escChannelIds.includes(ch.id)}
+                    onChange={() => setEscChannelIds((prev) => toggleId(prev, ch.id))}
+                  />
+                  <span>{ch.name}</span>
+                  <span className="text-[9px] uppercase text-slate-500">({ch.channel_type})</span>
+                </label>
+              ))}
+              {channels.length === 0 && (
+                <span className="text-[11px] text-slate-500">Crée d'abord au moins un canal ci-dessus.</span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-3 flex justify-end">
+          <button
+            type="button"
+            disabled={savingEsc}
+            onClick={async () => {
+              setSavingEsc(true);
+              try {
+                await api.saveEscalationPolicy({
+                  enabled: escEnabled,
+                  delay_minutes: escDelay,
+                  channel_ids: escChannelIds,
+                });
+                setTestResult(
+                  escEnabled
+                    ? `Escalade N1 → N2 activée (${escDelay} min vers ${escChannelIds.length} canal/canaux).`
+                    : 'Escalade N1 → N2 désactivée.'
+                );
+              } finally {
+                setSavingEsc(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-1.5 font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+          >
+            <Save className="h-3.5 w-3.5" /> {savingEsc ? 'Enregistrement...' : "Enregistrer l'escalade"}
+          </button>
+        </div>
       </div>
 
       {/* Delivery Logs */}

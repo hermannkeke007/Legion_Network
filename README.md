@@ -199,14 +199,24 @@ sudo systemctl status legion-network
 
 ---
 
-## Accès à distance sécurisé
+## Accès à distance sécurisé & HTTPS
 
-> ⚠️ **Sécurité** : ne fais **jamais** de redirection de port (NAT) du port `8000` directement sur Internet sans couche d'authentification (HTTPS + login), car Legion_Network héberge ton coffre SSH et le terminal d'accès à tes routeurs.
+> ⚠️ **Sécurité** : active l'authentification (bouton **Sécurité** dans la barre supérieure, avec rôles RBAC `admin` / `operator` / `viewer`) et ne fais **jamais** de redirection de port (NAT) directe du port `8000` sur Internet sans HTTPS.
 
-Méthodes recommandées pour accéder à Legion_Network depuis n'importe où :
-1. **VPN WireGuard / MikroTik Back To Home** : connecte-toi à ton VPN routeur puis ouvre `http://<IP-LAN-du-serveur>:8000`.
-2. **Tailscale** : installe Tailscale sur le serveur et sur ton téléphone/PC portable, puis ouvre `http://<IP-Tailscale>:8000`.
-3. **Cloudflare Tunnel + Cloudflare Access (Zero Trust)** : si tu veux une URL HTTPS publique protégée par authentification.
+### Déploiement HTTPS en 1 commande (Docker + Caddy inclus)
+Le dépôt inclut [`Caddyfile`](Caddyfile) et [`docker-compose.https.yml`](docker-compose.https.yml) avec support natif des WebSockets (`/ws` et `/ws/ssh`) et renouvellement automatique Let's Encrypt :
+```bash
+LEGION_DOMAIN=noc.monentreprise.com docker compose -f docker-compose.https.yml up -d --build
+```
+*(Pour un réseau local sans domaine public, décommente `tls internal` dans `Caddyfile` et indique `LEGION_DOMAIN=https://<IP-SERVEUR>`.)*
+
+Autres méthodes recommandées pour l'accès distant :
+1. **VPN WireGuard / MikroTik Back To Home** : connecte-toi à ton VPN routeur puis ouvre `https://<IP-LAN-du-serveur>`.
+2. **Tailscale** : installe Tailscale sur le serveur et sur tes appareils.
+3. **Nginx + Certbot** : voir le guide complet étape par étape dans [`docs/GUIDE_COMPLET.md`](docs/GUIDE_COMPLET.md) (Module 13).
+
+### Guide complet d'utilisation
+Consulte [**`docs/GUIDE_COMPLET.md`**](docs/GUIDE_COMPLET.md) pour le manuel détaillé (13 modules) : installation, découverte réseau, carte topologique + CDP/LLDP, sondes BGP/OSPF, Telegram/SMTP/Discord + escalade N1→N2, gouvernance RBAC + Journal d'Audit + maintenances récurrentes, templates SSH `{{ hostname }}`, sauvegarde chiffrée `.legionbak` + SFTP 3-2-1, et mise en place HTTPS.
 
 ---
 

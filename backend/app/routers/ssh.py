@@ -74,6 +74,14 @@ AUTOMATION_PLAYBOOKS: list[dict[str, Any]] = [
         "description": "Vérifie les adresses IP, routes et ports TCP/UDP en écoute.",
         "commands": "ip -br a\nip route\nss -tulpn",
     },
+    {
+        "id": "cisco_template_banner_ntp",
+        "name": "Template Variables : Banner & NTP (Cisco IOS)",
+        "device_mode": "cisco",
+        "use_enable": True,
+        "description": "Exemple de template dynamique avec {{ hostname }}, {{ ip }} et {{ ntp_server }}.",
+        "commands": "configure terminal\nhostname {{ hostname }}\nbanner motd ^C Acces autorise - {{ hostname }} ({{ ip }}) ^C\nntp server {{ ntp_server }}\nend\nwrite memory",
+    },
 ]
 
 
@@ -118,6 +126,7 @@ class AutomationExecuteRequest(BaseModel):
     use_enable: bool = False
     legacy_cisco: bool = True
     timeout: float = Field(default=15.0, ge=3.0, le=90.0)
+    variables: dict[str, str] = Field(default_factory=dict)
 
 
 def _find_putty() -> str | None:
@@ -513,11 +522,49 @@ def _resolve_target_credential(
     )
 
 
+_VAR_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
+
+
+def render_command_template(
+    cmd_lines: list[str],
+    target_name: str,
+    target_ip: str,
+    host_group: str = "",
+    port: int = 22,
+    custom_vars: Optional[dict[str, str]] = None,
+) -> list[str]:
+    """Substitute {{ hostname }}, {{ ip }}, {{ mgmt_ip }}, {{ group }}, {{ port }} and custom variables."""
+    ctx: dict[str, str] = {
+        "hostname": target_name or target_ip,
+        "name": target_name or target_ip,
+        "ip": target_ip,
+        "mgmt_ip": target_ip,
+        "group": host_group or "Default",
+        "port": str(port),
+    }
+    if custom_vars:
+        for k, v in custom_vars.items():
+            clean_k = str(k).strip()
+            if clean_k:
+                ctx[clean_k] = str(v)
+
+    def _repl(match: re.Match[str]) -> str:
+        key = match.group(1)
+        return ctx.get(key, match.group(0))
+
+    return [_VAR_RE.sub(_repl, line) for line in cmd_lines]
+
+
 @router.post("/api/automation/execute")
 async def execute_bulk_ssh(payload: AutomationExecuteRequest) -> dict:
     cmd_lines = [line.strip() for line in payload.commands.splitlines() if line.strip()]
     if not cmd_lines:
         raise HTTPException(status_code=400, detail="Aucune commande à exécuter.")
+
+    host_groups: dict[int, str] = {}
+    with db_session() as conn:
+        for hr in conn.execute("SELECT id, host_group FROM hosts").fetchall():
+            host_groups[int(hr["id"])] = str(hr["host_group"] or "Default")
 
     t0 = time.perf_counter()
     sem = asyncio.Semaphore(12)
@@ -543,10 +590,18 @@ async def execute_bulk_ssh(payload: AutomationExecuteRequest) -> dict:
                     "output": "",
                     "error": "Aucun profil SSH ni utilisateur configuré pour cet équipement.",
                 }
+            rendered_cmds = render_command_template(
+                cmd_lines,
+                target_name=t.name or t.address,
+                target_ip=t.address,
+                host_group=host_groups.get(t.host_id or 0, "Default"),
+                port=port,
+                custom_vars=payload.variables,
+            )
             res = await asyncio.to_thread(
                 _run_commands_on_host_sync,
                 t,
-                cmd_lines,
+                rendered_cmds,
                 payload.device_mode,
                 u,
                 p,
@@ -650,9 +705,12 @@ async def ssh_websocket(ws: WebSocket) -> None:
 
     if auth_router.is_auth_enabled():
         token = ws.query_params.get("token", "")
-        ok, _ = auth_router.verify_auth_token(token)
+        ok, _user, role = auth_router.verify_auth_token_with_role(token)
         if not ok:
             await ws.close(code=4401)
+            return
+        if role != "admin":
+            await ws.close(code=4403)
             return
 
     await ws.accept()

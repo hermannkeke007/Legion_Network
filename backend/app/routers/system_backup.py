@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
 import json
 import os
+import posixpath
 import secrets
 import shutil
 import sqlite3
@@ -16,12 +18,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import paramiko
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from ..database import get_db_path, init_db
+from ..settings_store import get_setting, set_setting
+from ..vault import decrypt_field, encrypt_field
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
@@ -292,3 +297,156 @@ async def restore_system_backup_zip(payload: RestoreRequest) -> dict[str, Any]:
         "has_vault_key": bool(vault_bytes),
         **stats,
     }
+
+
+# ---------- Off-Site 3-2-1 Backup Export via SFTP / NAS ----------
+
+SFTP_SETTING_KEY = "sftp_backup_config"
+
+DEFAULT_SFTP_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "host": "",
+    "port": 22,
+    "username": "",
+    "password": "",
+    "remote_dir": "/backups/legion_network",
+    "include_secrets": True,
+    "encrypt_password": "",
+    "frequency": "weekly",  # daily | weekly
+    "last_push_date": "",
+    "last_push_at": "",
+    "last_status": "",
+}
+
+
+class SftpBackupConfigUpdate(BaseModel):
+    enabled: bool = False
+    host: str = Field(default="", max_length=255)
+    port: int = Field(default=22, ge=1, le=65535)
+    username: str = Field(default="", max_length=100)
+    password: str = Field(default="", max_length=255)
+    remote_dir: str = Field(default="/backups/legion_network", max_length=255)
+    include_secrets: bool = True
+    encrypt_password: str = Field(default="", max_length=128)
+    frequency: str = Field(default="weekly")
+
+
+def _serialize_sftp_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    out = dict(cfg)
+    out["has_password"] = bool(str(out.get("password") or "").strip())
+    out["has_encrypt_password"] = bool(str(out.get("encrypt_password") or "").strip())
+    out["password"] = ""
+    out["encrypt_password"] = ""
+    return out
+
+
+def _sftp_upload_sync(cfg: dict[str, Any]) -> dict[str, Any]:
+    host = str(cfg.get("host") or "").strip()
+    port = int(cfg.get("port") or 22)
+    user = str(cfg.get("username") or "").strip()
+    pw = decrypt_field(str(cfg.get("password") or "")).strip()
+    remote_dir = str(cfg.get("remote_dir") or "/").strip() or "/"
+    include_secrets = bool(cfg.get("include_secrets", True))
+    enc_pw = decrypt_field(str(cfg.get("encrypt_password") or "")).strip()
+
+    if not host or not user:
+        raise ValueError("Serveur SFTP et nom d'utilisateur obligatoires.")
+
+    payload, filename, _media = _build_backup_bytes(include_secrets=include_secrets, encrypt_password=enc_pw)
+
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.connect(
+            hostname=host,
+            port=port,
+            username=user,
+            password=pw,
+            timeout=12.0,
+            look_for_keys=False,
+            allow_agent=False,
+        )
+        sftp = client.open_sftp()
+        try:
+            # Ensure remote directory exists (best-effort)
+            parts = [p for p in remote_dir.split("/") if p]
+            cur = "/" if remote_dir.startswith("/") else ""
+            for part in parts:
+                cur = posixpath.join(cur, part)
+                try:
+                    sftp.stat(cur)
+                except OSError:
+                    try:
+                        sftp.mkdir(cur)
+                    except OSError:
+                        pass
+            remote_path = posixpath.join(remote_dir, filename)
+            with sftp.open(remote_path, "wb") as fh:
+                fh.write(payload)
+        finally:
+            sftp.close()
+    finally:
+        client.close()
+
+    return {
+        "uploaded": True,
+        "host": host,
+        "remote_path": posixpath.join(remote_dir, filename),
+        "filename": filename,
+        "size_bytes": len(payload),
+    }
+
+
+async def push_backup_to_sftp() -> dict[str, Any]:
+    cfg = get_setting(SFTP_SETTING_KEY, DEFAULT_SFTP_CONFIG)
+    res = await asyncio.to_thread(_sftp_upload_sync, cfg)
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    cfg.update(
+        {
+            "last_push_date": datetime.now().strftime("%Y-%m-%d"),
+            "last_push_at": now_str,
+            "last_status": f"OK ({res['filename']})",
+        }
+    )
+    set_setting(SFTP_SETTING_KEY, cfg)
+    return res
+
+
+@router.get("/backup/sftp-config")
+async def get_sftp_backup_config() -> dict[str, Any]:
+    cfg = get_setting(SFTP_SETTING_KEY, DEFAULT_SFTP_CONFIG)
+    return _serialize_sftp_cfg(cfg)
+
+
+@router.put("/backup/sftp-config")
+async def update_sftp_backup_config(payload: SftpBackupConfigUpdate) -> dict[str, Any]:
+    existing = get_setting(SFTP_SETTING_KEY, DEFAULT_SFTP_CONFIG)
+    updated = dict(existing)
+    updated.update(
+        {
+            "enabled": bool(payload.enabled),
+            "host": payload.host.strip(),
+            "port": int(payload.port),
+            "username": payload.username.strip(),
+            "remote_dir": payload.remote_dir.strip() or "/backups/legion_network",
+            "include_secrets": bool(payload.include_secrets),
+            "frequency": "daily" if payload.frequency == "daily" else "weekly",
+        }
+    )
+    if payload.password.strip():
+        updated["password"] = encrypt_field(payload.password.strip())
+    if payload.encrypt_password.strip():
+        updated["encrypt_password"] = encrypt_field(payload.encrypt_password.strip())
+    set_setting(SFTP_SETTING_KEY, updated)
+    return _serialize_sftp_cfg(updated)
+
+
+@router.post("/backup/sftp-push")
+async def trigger_sftp_backup_push() -> dict[str, Any]:
+    try:
+        return await push_backup_to_sftp()
+    except Exception as exc:
+        cfg = get_setting(SFTP_SETTING_KEY, DEFAULT_SFTP_CONFIG)
+        cfg["last_status"] = f"Erreur : {str(exc)[:140]}"
+        set_setting(SFTP_SETTING_KEY, cfg)
+        raise HTTPException(status_code=502, detail=f"Échec envoi SFTP : {exc}")

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
 import sqlite3
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from ..checks.snmp_check import snmp_walk
 from ..database import db_session
 from ..discovery import discover_snmp_interfaces
 from ..poller import poller, utc_now_str
@@ -704,4 +706,184 @@ async def sync_host_snmp_traffic(host_id: int) -> dict:
         "created_count": len(created_ids),
         "skipped_count": skipped,
         "created_interfaces": created_names,
+    }
+
+
+class CdpLldpDiscoverRequest(BaseModel):
+    community: str = Field(default="public", max_length=100)
+    port: int = Field(default=161, ge=1, le=65535)
+    version: Literal["1", "2c"] = "2c"
+    timeout: float = Field(default=2.0, ge=0.5, le=8.0)
+
+
+def _norm_host_token(name: str) -> str:
+    s = (name or "").strip().lower()
+    if "." in s and not re.match(r"^\d+\.\d+\.\d+\.\d+$", s):
+        s = s.split(".", 1)[0]
+    return re.sub(r"[^a-z0-9_-]", "", s)
+
+
+async def _scan_host_neighbors(
+    host: dict[str, Any], community: str, port: int, version: str, timeout: float
+) -> tuple[bool, list[dict[str, str]]]:
+    """Walk CDP (Cisco) & LLDP (IEEE 802.1AB) neighbor tables on one host."""
+    addr = host["address"]
+    neighbors: list[dict[str, str]] = []
+    responded = False
+
+    if host.get("is_simulated"):
+        return False, []
+
+    # 1. Cisco CDP (cdpCacheDeviceId / cdpCacheDevicePort)
+    cdp_dev_oid = "1.3.6.1.4.1.9.9.23.1.2.1.1.6"
+    cdp_port_oid = "1.3.6.1.4.1.9.9.23.1.2.1.1.7"
+    try:
+        dev_rows = await snmp_walk(
+            addr, cdp_dev_oid, community=community, port=port, version=version, timeout=timeout, max_rows=48
+        )
+        if dev_rows:
+            responded = True
+            port_rows = await snmp_walk(
+                addr, cdp_port_oid, community=community, port=port, version=version, timeout=timeout, max_rows=48
+            )
+            port_map = {
+                r["oid"][len(cdp_port_oid) + 1 :]: str(r["value"]).strip()
+                for r in port_rows
+                if r["oid"].startswith(cdp_port_oid + ".")
+            }
+            for r in dev_rows:
+                idx = r["oid"][len(cdp_dev_oid) + 1 :] if r["oid"].startswith(cdp_dev_oid + ".") else ""
+                rem_name = str(r["value"] or "").strip()
+                if rem_name:
+                    neighbors.append(
+                        {
+                            "protocol": "CDP",
+                            "remote_name": rem_name,
+                            "remote_port": port_map.get(idx, ""),
+                            "local_port": "",
+                        }
+                    )
+    except Exception:
+        pass
+
+    # 2. IEEE LLDP (lldpRemSysName / lldpRemPortId)
+    lldp_name_oid = "1.0.8802.1.1.2.1.4.1.1.9"
+    lldp_port_oid = "1.0.8802.1.1.2.1.4.1.1.7"
+    try:
+        name_rows = await snmp_walk(
+            addr, lldp_name_oid, community=community, port=port, version=version, timeout=timeout, max_rows=48
+        )
+        if name_rows:
+            responded = True
+            port_rows = await snmp_walk(
+                addr, lldp_port_oid, community=community, port=port, version=version, timeout=timeout, max_rows=48
+            )
+            port_map = {
+                r["oid"][len(lldp_port_oid) + 1 :]: str(r["value"]).strip()
+                for r in port_rows
+                if r["oid"].startswith(lldp_port_oid + ".")
+            }
+            for r in name_rows:
+                idx = r["oid"][len(lldp_name_oid) + 1 :] if r["oid"].startswith(lldp_name_oid + ".") else ""
+                rem_name = str(r["value"] or "").strip()
+                if rem_name:
+                    neighbors.append(
+                        {
+                            "protocol": "LLDP",
+                            "remote_name": rem_name,
+                            "remote_port": port_map.get(idx, ""),
+                            "local_port": "",
+                        }
+                    )
+    except Exception:
+        pass
+
+    return responded, neighbors
+
+
+@router.post("/auto-discover-links")
+async def auto_discover_cdp_lldp_links(payload: CdpLldpDiscoverRequest) -> dict[str, Any]:
+    """Automatically discover and draw CDP / LLDP links between monitored hosts via SNMP."""
+    with db_session() as conn:
+        hosts = [
+            dict(r)
+            for r in conn.execute("SELECT id, name, address, is_simulated FROM hosts WHERE enabled = 1").fetchall()
+        ]
+        existing_edges = conn.execute("SELECT source_key, target_key FROM topology_edges").fetchall()
+
+    if not hosts:
+        return {"scanned_hosts": 0, "snmp_responsive": 0, "links_discovered": 0, "links_created": 0, "details": []}
+
+    # Build fast lookup maps by normalized hostname and IP address
+    by_token: dict[str, dict[str, Any]] = {}
+    by_ip: dict[str, dict[str, Any]] = {}
+    for h in hosts:
+        tok = _norm_host_token(h["name"])
+        if tok:
+            by_token[tok] = h
+        by_ip[str(h["address"]).strip()] = h
+
+    existing_pairs: set[tuple[str, str]] = set()
+    for e in existing_edges:
+        a, b = str(e["source_key"]), str(e["target_key"])
+        existing_pairs.add((min(a, b), max(a, b)))
+
+    scan_results = await asyncio.gather(
+        *[
+            _scan_host_neighbors(h, payload.community, payload.port, payload.version, payload.timeout)
+            for h in hosts
+        ],
+        return_exceptions=True,
+    )
+
+    snmp_responsive = 0
+    discovered = 0
+    created = 0
+    details: list[dict[str, str]] = []
+
+    with db_session() as conn:
+        for h, res in zip(hosts, scan_results):
+            if isinstance(res, Exception):
+                continue
+            ok, nbrs = res
+            if ok:
+                snmp_responsive += 1
+            src_key = f"host:{h['id']}"
+            for nb in nbrs:
+                rem_raw = nb["remote_name"]
+                target_host = by_ip.get(rem_raw) or by_token.get(_norm_host_token(rem_raw))
+                if not target_host or target_host["id"] == h["id"]:
+                    continue
+                discovered += 1
+                dst_key = f"host:{target_host['id']}"
+                pair = (min(src_key, dst_key), max(src_key, dst_key))
+                if pair in existing_pairs:
+                    continue
+                existing_pairs.add(pair)
+                tp = nb.get("remote_port", "")[:40]
+                proto = nb.get("protocol", "CDP")
+                label = f"{proto}: {tp}" if tp else proto
+                conn.execute(
+                    """
+                    INSERT INTO topology_edges (source_key, target_key, source_port, target_port, label, bandwidth)
+                    VALUES (?, ?, '', ?, ?, '')
+                    """,
+                    (src_key, dst_key, tp, label),
+                )
+                created += 1
+                details.append(
+                    {
+                        "protocol": proto,
+                        "source": h["name"],
+                        "target": target_host["name"],
+                        "remote_port": tp,
+                    }
+                )
+
+    return {
+        "scanned_hosts": len(hosts),
+        "snmp_responsive": snmp_responsive,
+        "links_discovered": discovered,
+        "links_created": created,
+        "details": details,
     }

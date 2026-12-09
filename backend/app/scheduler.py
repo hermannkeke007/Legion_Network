@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import difflib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from .database import db_session
-from .notifier import dispatch_alert, send_email_with_attachment_sync
+from .notifier import dispatch_alert, send_channel_message, send_email_with_attachment_sync
 from .pdf_report import build_sla_pdf
 from .poller import utc_now_str
 from .routers.backups import _store_backup
@@ -95,6 +95,130 @@ def run_db_retention_purge(
         "syslog_deleted": c2.rowcount or 0,
         "notification_logs_deleted": c3.rowcount or 0,
     }
+
+
+async def run_incident_escalations() -> int:
+    """Escalate unacknowledged CRITICAL/DOWN incidents open longer than delay_minutes to N2 channels."""
+    policy = get_setting(
+        "escalation_policy",
+        {"enabled": False, "delay_minutes": 15, "channel_ids": []},
+    )
+    if not policy.get("enabled"):
+        return 0
+    channel_ids = [int(c) for c in (policy.get("channel_ids") or []) if str(c).isdigit()]
+    if not channel_ids:
+        return 0
+    delay_min = max(1, int(policy.get("delay_minutes") or 15))
+
+    with db_session() as conn:
+        placeholders = ",".join("?" for _ in channel_ids)
+        channels = [
+            dict(r)
+            for r in conn.execute(
+                f"SELECT * FROM notification_channels WHERE enabled = 1 AND id IN ({placeholders})",
+                channel_ids,
+            ).fetchall()
+        ]
+        if not channels:
+            return 0
+
+        due_incidents = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT i.id, h.name AS host_name, COALESCE(s.name, 'HOST') AS service_name,
+                       i.severity, i.summary, i.output, i.started_at
+                FROM incidents i
+                JOIN hosts h ON h.id = i.host_id
+                LEFT JOIN services s ON s.id = i.service_id
+                WHERE i.status = 'OPEN'
+                  AND i.severity IN ('CRITICAL', 'DOWN')
+                  AND COALESCE(i.escalated, 0) = 0
+                  AND COALESCE(s.acknowledged, 0) = 0
+                  AND COALESCE(s.in_downtime, 0) = 0
+                  AND i.started_at <= datetime('now', ?)
+                """,
+                (f"-{delay_min} minutes",),
+            ).fetchall()
+        ]
+        if not due_incidents:
+            return 0
+
+        now_s = utc_now_str()
+        for inc in due_incidents:
+            conn.execute(
+                "UPDATE incidents SET escalated = 1, escalated_at = ? WHERE id = ?",
+                (now_s, inc["id"]),
+            )
+
+    escalated_count = 0
+    for inc in due_incidents:
+        msg = (
+            f"[ESCALADE N2 après {delay_min} min sans acquittement] "
+            f"Incident #{inc['id']} ouvert depuis {inc['started_at']} — {inc.get('output') or ''}"
+        )
+        await asyncio.gather(
+            *[
+                send_channel_message(
+                    ch,
+                    inc["host_name"],
+                    inc.get("service_name") or "HOST",
+                    "CRITICAL",
+                    msg,
+                )
+                for ch in channels
+            ],
+            return_exceptions=True,
+        )
+        escalated_count += 1
+    return escalated_count
+
+
+def run_recurring_downtimes(now_local: Optional[datetime] = None) -> int:
+    """Apply matching recurring maintenance windows once per day."""
+    now = now_local or datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    weekday = now.weekday()
+    created = 0
+
+    with db_session() as conn:
+        rules = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM recurring_downtimes WHERE enabled = 1 AND last_applied_date != ?",
+                (today,),
+            ).fetchall()
+        ]
+        for rule in rules:
+            dow = int(rule["day_of_week"])
+            if dow != -1 and dow != weekday:
+                continue
+            try:
+                hh, mm = [int(x) for x in str(rule["start_hhmm"]).split(":", 1)]
+            except Exception:
+                continue
+            if (now.hour > hh) or (now.hour == hh and now.minute >= mm):
+                start_utc = datetime.now(timezone.utc)
+                end_utc = start_utc + timedelta(minutes=int(rule["duration_minutes"] or 60))
+                conn.execute(
+                    """
+                    INSERT INTO downtimes (host_id, service_id, author, reason, start_time, end_time)
+                    VALUES (?, ?, 'auto-maintenance', ?, ?, ?)
+                    """,
+                    (
+                        rule["host_id"],
+                        rule["service_id"],
+                        f"[Récurrent] {rule['name']} — {rule['reason']}",
+                        start_utc.strftime("%Y-%m-%d %H:%M:%S"),
+                        end_utc.strftime("%Y-%m-%d %H:%M:%S"),
+                    ),
+                )
+                conn.execute(
+                    "UPDATE recurring_downtimes SET last_applied_date = ? WHERE id = ?",
+                    (today, rule["id"]),
+                )
+                created += 1
+    return created
 
 
 async def send_sla_pdf_by_email(
@@ -287,21 +411,6 @@ class BackgroundScheduler:
             self._task.cancel()
             try:
                 await self._task
-                # 3. Daily DB retention purge (keep 30 days of check_results + cap logs)
-                ret_state = get_setting("db_retention_state", {"last_purge_date": ""})
-                if ret_state.get("last_purge_date") != today:
-                    try:
-                        stats = await asyncio.to_thread(run_db_retention_purge)
-                        set_setting(
-                            "db_retention_state",
-                            {
-                                "last_purge_date": today,
-                                "last_purge_at": utc_now_str(),
-                                **stats,
-                            },
-                        )
-                    except Exception:
-                        pass
             except asyncio.CancelledError:
                 pass
             self._task = None
@@ -378,6 +487,30 @@ class BackgroundScheduler:
                         )
                     except Exception:
                         pass
+
+                # 4. N1 -> N2 Incident Escalation check
+                try:
+                    await run_incident_escalations()
+                except Exception:
+                    pass
+
+                # 5. Recurring Maintenance Windows (Downtimes)
+                try:
+                    await asyncio.to_thread(run_recurring_downtimes, now)
+                except Exception:
+                    pass
+
+                # 6. Off-Site 3-2-1 SFTP / NAS Backup push (daily or weekly on Sunday 03:00)
+                sftp_cfg = get_setting("sftp_backup_config", {"enabled": False, "last_push_date": ""})
+                if sftp_cfg.get("enabled") and sftp_cfg.get("last_push_date") != today:
+                    freq = sftp_cfg.get("frequency", "weekly")
+                    if (freq == "daily" or now.weekday() == 6) and now.hour >= 3:
+                        try:
+                            from .routers.system_backup import push_backup_to_sftp
+
+                            await push_backup_to_sftp()
+                        except Exception:
+                            pass
             except asyncio.CancelledError:
                 break
             except Exception:

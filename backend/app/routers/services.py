@@ -85,6 +85,63 @@ async def list_services(
     return [_serialize_service(r) for r in rows]
 
 
+@router.get("/services/compare")
+async def compare_services_metrics(
+    service_ids: str,
+    hours: int = 24,
+) -> dict:
+    """Return time-series metric arrays for up to 6 services for multi-host comparison charts."""
+    ids = [int(x.strip()) for x in service_ids.split(",") if x.strip().isdigit()][:6]
+    if not ids:
+        return {"hours": hours, "series": []}
+    hours_clamped = max(1, min(int(hours), 720))
+
+    series: list[dict] = []
+    with db_session() as conn:
+        for sid in ids:
+            svc = conn.execute(
+                """
+                SELECT s.id, s.name, s.unit, h.name AS host_name, h.address AS host_address
+                FROM services s
+                JOIN hosts h ON h.id = s.host_id
+                WHERE s.id = ?
+                """,
+                (sid,),
+            ).fetchone()
+            if not svc:
+                continue
+            pts = conn.execute(
+                """
+                SELECT checked_at, metric_value, status
+                FROM check_results
+                WHERE service_id = ?
+                  AND checked_at >= datetime('now', ?)
+                  AND metric_value IS NOT NULL
+                ORDER BY checked_at ASC
+                LIMIT 400
+                """,
+                (sid, f"-{hours_clamped} hours"),
+            ).fetchall()
+            values = [float(p["metric_value"]) for p in pts]
+            series.append(
+                {
+                    "service_id": svc["id"],
+                    "label": f"{svc['host_name']} / {svc['name']}",
+                    "host_name": svc["host_name"],
+                    "service_name": svc["name"],
+                    "unit": svc["unit"] or "",
+                    "avg": round(sum(values) / len(values), 2) if values else None,
+                    "max": round(max(values), 2) if values else None,
+                    "min": round(min(values), 2) if values else None,
+                    "points": [
+                        {"checked_at": p["checked_at"], "value": float(p["metric_value"]), "status": p["status"]}
+                        for p in pts
+                    ],
+                }
+            )
+    return {"hours": hours_clamped, "series": series}
+
+
 @router.get("/services/{service_id}")
 async def get_service(service_id: int) -> dict:
     with db_session() as conn:

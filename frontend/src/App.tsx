@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
@@ -13,6 +13,7 @@ import {
   Network,
   Power,
   Server,
+  ShieldCheck,
   Terminal,
   Workflow,
   Wrench,
@@ -24,20 +25,21 @@ import { LoginScreen, SecurityModal } from './components/AuthOverlay';
 import { ServiceDrawer } from './components/ServiceDrawer';
 import { SystemBackupModal } from './components/SystemBackupModal';
 import { TopBar } from './components/TopBar';
-import { AutomationPage } from './pages/AutomationPage';
-import { BackupsPage } from './pages/BackupsPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { DiscoveryPage } from './pages/DiscoveryPage';
-import { HostsPage } from './pages/HostsPage';
-import { IncidentsPage } from './pages/IncidentsPage';
-import { InventoryPage } from './pages/InventoryPage';
-import { NotificationsPage } from './pages/NotificationsPage';
-import { ResourcesPage } from './pages/ResourcesPage';
-import { SlaPage } from './pages/SlaPage';
-import { SnmpPage } from './pages/SnmpPage';
-import { SshPage } from './pages/SshPage';
-import { ToolsPage } from './pages/ToolsPage';
-import { TopologyPage } from './pages/TopologyPage';
+const AutomationPage = lazy(() => import('./pages/AutomationPage').then((m) => ({ default: m.AutomationPage })));
+const BackupsPage = lazy(() => import('./pages/BackupsPage').then((m) => ({ default: m.BackupsPage })));
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const DiscoveryPage = lazy(() => import('./pages/DiscoveryPage').then((m) => ({ default: m.DiscoveryPage })));
+const GovernancePage = lazy(() => import('./pages/GovernancePage').then((m) => ({ default: m.GovernancePage })));
+const HostsPage = lazy(() => import('./pages/HostsPage').then((m) => ({ default: m.HostsPage })));
+const IncidentsPage = lazy(() => import('./pages/IncidentsPage').then((m) => ({ default: m.IncidentsPage })));
+const InventoryPage = lazy(() => import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })));
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })));
+const ResourcesPage = lazy(() => import('./pages/ResourcesPage').then((m) => ({ default: m.ResourcesPage })));
+const SlaPage = lazy(() => import('./pages/SlaPage').then((m) => ({ default: m.SlaPage })));
+const SnmpPage = lazy(() => import('./pages/SnmpPage').then((m) => ({ default: m.SnmpPage })));
+const SshPage = lazy(() => import('./pages/SshPage').then((m) => ({ default: m.SshPage })));
+const ToolsPage = lazy(() => import('./pages/ToolsPage').then((m) => ({ default: m.ToolsPage })));
+const TopologyPage = lazy(() => import('./pages/TopologyPage').then((m) => ({ default: m.TopologyPage })));
 
 type TabId =
   | 'dashboard'
@@ -53,7 +55,8 @@ type TabId =
   | 'incidents'
   | 'inventory'
   | 'sla'
-  | 'notifications';
+  | 'notifications'
+  | 'governance';
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('dashboard');
@@ -296,6 +299,7 @@ export default function App() {
     },
     { id: 'sla', label: 'Rapports SLA', icon: <BarChart3 className="h-4 w-4" /> },
     { id: 'notifications', label: 'Notifications', icon: <Bell className="h-4 w-4" /> },
+    { id: 'governance', label: 'Gouvernance & Audit', icon: <ShieldCheck className="h-4 w-4" /> },
   ];
 
   const handleQuickFilter = (status: string) => {
@@ -442,6 +446,13 @@ export default function App() {
         </div>
 
         <main className="mx-auto w-full max-w-[1520px] flex-1 p-5">
+          <Suspense
+            fallback={
+              <div className="flex h-64 items-center justify-center text-xs text-slate-400">
+                Chargement du module...
+              </div>
+            }
+          >
           {tab === 'dashboard' && (
             <DashboardPage
               overview={overview}
@@ -526,6 +537,9 @@ export default function App() {
           {tab === 'sla' && <SlaPage onSelectService={setSelectedServiceId} />}
 
           {tab === 'notifications' && <NotificationsPage />}
+
+          {tab === 'governance' && <GovernancePage hosts={hosts} services={services} />}
+          </Suspense>
         </main>
       </div>
 

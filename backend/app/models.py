@@ -91,7 +91,7 @@ class DowntimeCreate(BaseModel):
 
 class NotificationChannelCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    channel_type: Literal["discord", "slack", "teams", "webhook", "email"]
+    channel_type: Literal["discord", "slack", "teams", "webhook", "email", "telegram"]
     enabled: bool = True
     config: dict[str, Any] = Field(default_factory=dict)
     notify_on_warning: bool = True
@@ -101,7 +101,7 @@ class NotificationChannelCreate(BaseModel):
 
 class NotificationChannelUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=100)
-    channel_type: Optional[Literal["discord", "slack", "teams", "webhook", "email"]] = None
+    channel_type: Optional[Literal["discord", "slack", "teams", "webhook", "email", "telegram"]] = None
     enabled: Optional[bool] = None
     config: Optional[dict[str, Any]] = None
     notify_on_warning: Optional[bool] = None

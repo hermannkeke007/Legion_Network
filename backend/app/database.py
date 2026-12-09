@@ -325,6 +325,47 @@ CREATE TABLE IF NOT EXISTS syslog_messages (
 
 CREATE INDEX IF NOT EXISTS idx_syslog_time
     ON syslog_messages(received_at DESC);
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'admin', -- admin | operator | viewer
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL DEFAULT 'system',
+    role TEXT NOT NULL DEFAULT 'admin',
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    ip_address TEXT NOT NULL DEFAULT '',
+    status_code INTEGER NOT NULL DEFAULT 200,
+    details TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_time
+    ON audit_logs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS recurring_downtimes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    host_id INTEGER NOT NULL,
+    service_id INTEGER,
+    day_of_week INTEGER NOT NULL DEFAULT -1, -- -1 = daily, 0 = Mon .. 6 = Sun
+    start_hhmm TEXT NOT NULL DEFAULT '02:00',
+    duration_minutes INTEGER NOT NULL DEFAULT 60,
+    reason TEXT NOT NULL DEFAULT 'Maintenance planifiée',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_applied_date TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE,
+    FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE
+);
 """
 
 
@@ -348,6 +389,11 @@ def init_db() -> None:
             conn.execute("ALTER TABLE topology_edges ADD COLUMN source_port TEXT NOT NULL DEFAULT ''")
         if "target_port" not in te_cols:
             conn.execute("ALTER TABLE topology_edges ADD COLUMN target_port TEXT NOT NULL DEFAULT ''")
+        inc_cols = {row[1] for row in conn.execute("PRAGMA table_info(incidents)").fetchall()}
+        if "escalated" not in inc_cols:
+            conn.execute("ALTER TABLE incidents ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0")
+        if "escalated_at" not in inc_cols:
+            conn.execute("ALTER TABLE incidents ADD COLUMN escalated_at TEXT")
         # Migrate legacy topology_links into unified topology_edges (if empty)
         edge_count = conn.execute("SELECT COUNT(*) FROM topology_edges").fetchone()[0]
         if edge_count == 0:

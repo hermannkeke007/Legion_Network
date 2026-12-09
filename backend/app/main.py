@@ -85,9 +85,21 @@ app.add_middleware(
 )
 
 
+_OPERATOR_ALLOWED_WRITE_SUFFIXES = (
+    "/check",
+    "/acknowledge",
+    "/resolve",
+    "/comments",
+    "/downtimes",
+)
+
+
 @app.middleware("http")
 async def optional_auth_middleware(request: Request, call_next):
     path = request.url.path
+    method = request.method.upper()
+    actor_user = "local"
+    actor_role = "admin"
     if (
         path.startswith("/api/")
         and path != "/api/health"
@@ -96,17 +108,50 @@ async def optional_auth_middleware(request: Request, call_next):
     ):
         hdr = request.headers.get("Authorization", "")
         token = hdr[7:].strip() if hdr.startswith("Bearer ") else request.query_params.get("token", "")
-        ok, _ = auth.verify_auth_token(token)
+        ok, actor_user, actor_role = auth.verify_auth_token_with_role(token)
         if not ok:
             resp = JSONResponse(status_code=401, content={"detail": "Authentification requise"})
             resp.headers["X-Content-Type-Options"] = "nosniff"
             resp.headers["X-Frame-Options"] = "SAMEORIGIN"
             resp.headers["Referrer-Policy"] = "same-origin"
             return resp
+        # RBAC enforcement for non-admin roles
+        if path.startswith("/api/system/") and actor_role != "admin":
+            resp = JSONResponse(
+                status_code=403,
+                content={"detail": "Sauvegarde et restauration réservées aux administrateurs"},
+            )
+            resp.headers["X-Content-Type-Options"] = "nosniff"
+            return resp
+        if method not in ("GET", "HEAD", "OPTIONS"):
+            if actor_role == "viewer":
+                resp = JSONResponse(status_code=403, content={"detail": "Accès refusé (compte en lecture seule)"})
+                resp.headers["X-Content-Type-Options"] = "nosniff"
+                return resp
+            if actor_role == "operator":
+                allowed_op = method == "POST" and (
+                    path.endswith(_OPERATOR_ALLOWED_WRITE_SUFFIXES) or path == "/api/downtimes"
+                )
+                if not allowed_op:
+                    resp = JSONResponse(
+                        status_code=403,
+                        content={"detail": "Action réservée aux administrateurs (rôle opérateur)"},
+                    )
+                    resp.headers["X-Content-Type-Options"] = "nosniff"
+                    return resp
+
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+
+    if (
+        path.startswith("/api/")
+        and method in ("POST", "PUT", "DELETE")
+        and path != "/api/auth/login"
+    ):
+        ip = (request.client.host if request.client else "") or ""
+        auth.record_audit_log(actor_user, actor_role, method, path, ip, response.status_code)
     return response
 
 

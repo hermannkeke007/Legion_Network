@@ -233,7 +233,7 @@ export interface SlaReport {
 export interface NotificationChannel {
   id: number;
   name: string;
-  channel_type: 'discord' | 'slack' | 'teams' | 'webhook' | 'email';
+  channel_type: 'discord' | 'slack' | 'teams' | 'webhook' | 'email' | 'telegram';
   enabled: number;
   config: Record<string, unknown>;
   notify_on_warning: number;

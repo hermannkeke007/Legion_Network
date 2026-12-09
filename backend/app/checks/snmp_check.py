@@ -180,6 +180,24 @@ SNMP_PRESETS: list[dict[str, Any]] = [
         "critical": 8.0,
         "category": "Linux Net-SNMP",
     },
+    {
+        "id": "bgp_peers",
+        "label": "BGP Peer Sessions (BGP4-MIB)",
+        "oid": "1.3.6.1.2.1.15.3.1.2",
+        "unit": "peers",
+        "warning": None,
+        "critical": None,
+        "category": "Routage BGP / OSPF",
+    },
+    {
+        "id": "ospf_neighbors",
+        "label": "OSPF Neighbors Full (OSPF-MIB)",
+        "oid": "1.3.6.1.2.1.14.10.1.6",
+        "unit": "neighbors",
+        "warning": None,
+        "critical": None,
+        "category": "Routage BGP / OSPF",
+    },
 ]
 
 # ---------- Minimal ASN.1 / BER Encoder & Decoder for SNMP v1 / v2c ----------
@@ -470,10 +488,92 @@ async def run_snmp_check(
     scale = float(config.get("scale") or 1.0)
 
     if is_simulated:
+        if config.get("mode") in ("bgp_peers", "ospf_neighbors") or oid.startswith(
+            ("1.3.6.1.2.1.15.3.1.2", "1.3.6.1.2.1.14.10.1.6")
+        ):
+            proto = "BGP" if (config.get("mode") == "bgp_peers" or oid.startswith("1.3.6.1.2.1.15.3.1.2")) else "OSPF"
+            healthy_state = "Established" if proto == "BGP" else "Full"
+            if sim_profile == "critical":
+                return CheckOutcome(
+                    status="CRITICAL",
+                    output=f"{proto} CRITICAL - 1/3 voisins {healthy_state} — DOWN: 10.0.1.2, 10.0.1.3 [SIM]",
+                    metric_value=1.0,
+                    unit="peers" if proto == "BGP" else "neighbors",
+                    duration_ms=8.5,
+                    perfdata={"protocol": proto, "up": 1, "total": 3, "down_peers": ["10.0.1.2", "10.0.1.3"]},
+                )
+            if sim_profile == "warning":
+                return CheckOutcome(
+                    status="WARNING",
+                    output=f"{proto} WARNING - 2/3 voisins {healthy_state} — DOWN: 10.0.1.3 [SIM]",
+                    metric_value=2.0,
+                    unit="peers" if proto == "BGP" else "neighbors",
+                    duration_ms=7.2,
+                    perfdata={"protocol": proto, "up": 2, "total": 3, "down_peers": ["10.0.1.3"]},
+                )
+            return CheckOutcome(
+                status="OK",
+                output=f"{proto} OK - 3/3 voisins {healthy_state} [SIM]",
+                metric_value=3.0,
+                unit="peers" if proto == "BGP" else "neighbors",
+                duration_ms=6.1,
+                perfdata={"protocol": proto, "up": 3, "total": 3, "down_peers": []},
+            )
         return _simulate_snmp(address, oid, label, warning_threshold, critical_threshold, unit, sim_profile)
 
     t0 = time.perf_counter()
     try:
+        # BGP4-MIB / OSPF-MIB Neighbor Watch mode (SNMP WALK table evaluation)
+        is_bgp = config.get("mode") == "bgp_peers" or oid.startswith("1.3.6.1.2.1.15.3.1.2")
+        is_ospf = config.get("mode") == "ospf_neighbors" or oid.startswith("1.3.6.1.2.1.14.10.1.6")
+        if is_bgp or is_ospf:
+            base_oid = "1.3.6.1.2.1.15.3.1.2" if is_bgp else "1.3.6.1.2.1.14.10.1.6"
+            proto = "BGP" if is_bgp else "OSPF"
+            target_state = 6 if is_bgp else 8
+            state_names = (
+                {1: "Idle", 2: "Connect", 3: "Active", 4: "OpenSent", 5: "OpenConfirm", 6: "Established"}
+                if is_bgp
+                else {1: "Down", 2: "Attempt", 3: "Init", 4: "2-Way", 5: "ExStart", 6: "Exchange", 7: "Loading", 8: "Full"}
+            )
+            rows = await snmp_walk(
+                address, base_oid, community=community, port=port, version=version, timeout=timeout, max_rows=64
+            )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+            if not rows:
+                return CheckOutcome(
+                    status="WARNING",
+                    output=f"{proto} WARNING - Aucune session/voisin {proto} trouvé via SNMP ({base_oid})",
+                    metric_value=0.0,
+                    unit=unit or ("peers" if is_bgp else "neighbors"),
+                    duration_ms=elapsed_ms,
+                    perfdata={"protocol": proto, "up": 0, "total": 0, "down_peers": []},
+                )
+            up_count = 0
+            down_list: list[str] = []
+            for vb in rows:
+                suffix = vb["oid"][len(base_oid) + 1 :] if vb["oid"].startswith(base_oid + ".") else vb["oid"]
+                peer_id = ".".join(suffix.split(".")[:4]) if suffix.count(".") >= 3 else suffix
+                st = int(vb["value"]) if isinstance(vb["value"], int) else 0
+                if st == target_state:
+                    up_count += 1
+                else:
+                    down_list.append(f"{peer_id}({state_names.get(st, str(st))})")
+            total = len(rows)
+            healthy_lbl = "Established" if is_bgp else "Full"
+            if down_list:
+                status = "CRITICAL"
+                out_msg = f"{proto} CRITICAL - {up_count}/{total} {healthy_lbl} — DOWN: {', '.join(down_list[:6])}"
+            else:
+                status = "OK"
+                out_msg = f"{proto} OK - {up_count}/{total} voisins {healthy_lbl}"
+            return CheckOutcome(
+                status=status,
+                output=out_msg,
+                metric_value=float(up_count),
+                unit=unit or ("peers" if is_bgp else "neighbors"),
+                duration_ms=elapsed_ms,
+                perfdata={"protocol": proto, "up": up_count, "total": total, "down_peers": down_list},
+            )
         # Real-time Interface Throughput mode (Rx / Tx Mbps via IF-MIB counter delta)
         if_index = str(config.get("if_index") or "").strip()
         is_iface_traffic = config.get("mode") == "interface_traffic" or oid.startswith(_IF_OCTET_PREFIXES)

@@ -54,6 +54,7 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
   const [legacyCisco, setLegacyCisco] = useState(true);
   const [title, setTitle] = useState('Exécution groupée SSH');
   const [commands, setCommands] = useState('show ip interface brief\nshow version | include IOS|uptime');
+  const [templateVarsText, setTemplateVarsText] = useState('ntp_server=192.168.1.10');
   const [running, setRunning] = useState(false);
   const [execError, setExecError] = useState('');
   const [lastResults, setLastResults] = useState<{
@@ -166,6 +167,17 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
     setExecError('');
     setRunning(true);
     try {
+      const parsedVars: Record<string, string> = {};
+      templateVarsText
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((pair) => {
+          const idx = pair.indexOf('=');
+          if (idx > 0) {
+            parsedVars[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
+          }
+        });
       const res = await api.executeAutomation({
         title,
         targets: selectedTargets,
@@ -178,6 +190,7 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
         port,
         use_enable: useEnable,
         legacy_cisco: legacyCisco,
+        variables: parsedVars,
       });
       setLastResults({
         total: res.total_targets,
@@ -635,15 +648,41 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
               </div>
 
               <div>
-                <label className="mb-1 block text-slate-400">
-                  Commandes à envoyer en parallèle (1 commande par ligne) *
-                </label>
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-slate-400">
+                    Commandes à envoyer en parallèle (supporte <code className="text-sky-300">{'{{ hostname }}'}</code>, <code className="text-sky-300">{'{{ ip }}'}</code>) *
+                  </label>
+                  <div className="flex flex-wrap gap-1">
+                    {['{{ hostname }}', '{{ ip }}', '{{ group }}', '{{ ntp_server }}'].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setCommands((prev) => `${prev}${prev.endsWith('\n') || !prev ? '' : ' '}${v}`)}
+                        className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-sky-300 hover:border-sky-500"
+                      >
+                        +{v}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <textarea
                   required
                   rows={6}
                   value={commands}
                   onChange={(e) => setCommands(e.target.value)}
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-emerald-300 outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-slate-400">
+                  Variables personnalisées (format <code className="font-mono">cle=valeur</code>, séparées par virgule)
+                </label>
+                <input
+                  value={templateVarsText}
+                  onChange={(e) => setTemplateVarsText(e.target.value)}
+                  placeholder="ex: ntp_server=192.168.1.10, vlan_id=100"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-200 outline-none focus:border-sky-500"
                 />
               </div>
 

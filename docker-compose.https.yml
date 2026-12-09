@@ -1,0 +1,38 @@
+services:
+  legion-network:
+    build: .
+    container_name: legion-network
+    restart: unless-stopped
+    # Expose uniquement en interne vers Caddy (le port 8000 n'est plus exposé directement)
+    expose:
+      - "8000"
+    ports:
+      - "1514:1514/udp"
+    volumes:
+      - ./backend/data:/app/backend/data
+    environment:
+      - TZ=Europe/Paris
+      - NETPULSE_DEMO_SEED=0
+    cap_add:
+      - NET_RAW
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: legion-caddy-https
+    restart: unless-stopped
+    depends_on:
+      - legion-network
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      # Ex: LEGION_DOMAIN=ton-domaine.duckdns.org (ou https://192.168.1.50 avec tls internal)
+      - LEGION_DOMAIN=${LEGION_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
