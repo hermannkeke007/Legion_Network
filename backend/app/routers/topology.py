@@ -560,6 +560,36 @@ async def create_link(payload: TopologyLinkCreate) -> dict:
     return dict(row)
 
 
+class TopologyLinkUpdate(BaseModel):
+    bandwidth: Optional[str] = Field(default=None, max_length=40)
+    label: Optional[str] = Field(default=None, max_length=120)
+    source_port: Optional[str] = Field(default=None, max_length=60)
+    target_port: Optional[str] = Field(default=None, max_length=60)
+
+
+@router.put("/links/{link_id}")
+async def update_link(link_id: int, payload: TopologyLinkUpdate) -> dict:
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM topology_edges WHERE id = ?", (link_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Lien introuvable")
+        d = dict(row)
+        new_bw = payload.bandwidth.strip() if payload.bandwidth is not None else d["bandwidth"]
+        new_label = payload.label.strip() if payload.label is not None else d["label"]
+        new_sp = payload.source_port.strip() if payload.source_port is not None else d["source_port"]
+        new_tp = payload.target_port.strip() if payload.target_port is not None else d["target_port"]
+        conn.execute(
+            """
+            UPDATE topology_edges
+            SET bandwidth = ?, label = ?, source_port = ?, target_port = ?
+            WHERE id = ?
+            """,
+            (new_bw, new_label, new_sp, new_tp, link_id),
+        )
+        updated = conn.execute("SELECT * FROM topology_edges WHERE id = ?", (link_id,)).fetchone()
+    return dict(updated)
+
+
 @router.delete("/links/{link_id}")
 async def delete_link(link_id: int) -> dict:
     with db_session() as conn:

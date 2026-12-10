@@ -956,6 +956,24 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ overview, onRefreshG
 
   const [cdpScanning, setCdpScanning] = useState(false);
   const [cdpResult, setCdpResult] = useState('');
+  const [editBwDraft, setEditBwDraft] = useState('');
+  const [savingBw, setSavingBw] = useState(false);
+
+  useEffect(() => {
+    const lnk = data.links.find((l) => l.id === selectedLinkId);
+    setEditBwDraft(lnk?.bandwidth || '');
+  }, [selectedLinkId]);
+
+  const handleUpdateLinkBandwidth = async (linkId: number, nextBw: string) => {
+    setSavingBw(true);
+    try {
+      await api.updateTopologyLink(linkId, { bandwidth: nextBw.trim() });
+      setEditBwDraft(nextBw.trim());
+      await load();
+    } finally {
+      setSavingBw(false);
+    }
+  };
 
   const handleAutoDiscoverCdpLldp = async () => {
     setCdpScanning(true);
@@ -2283,8 +2301,15 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ overview, onRefreshG
                           key={lnk.id}
                           className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5"
                         >
-                          <div className="min-w-0">
-                            <div className="truncate font-semibold text-slate-200">
+                          <div
+                            className="min-w-0 flex-1 cursor-pointer"
+                            onClick={() => {
+                              setSelectedLinkId(lnk.id);
+                              setEditBwDraft(lnk.bandwidth || '');
+                            }}
+                            title="Cliquer pour voir l'historique ou changer la bande passante"
+                          >
+                            <div className="truncate font-semibold text-slate-200 hover:text-sky-300">
                               ↔ {peer?.name || peerKey}
                             </div>
                             <div className="truncate font-mono text-[10px] text-slate-400">
@@ -2544,6 +2569,61 @@ export const TopologyPage: React.FC<TopologyPageProps> = ({ overview, onRefreshG
                 >
                   <X className="h-4 w-4" />
                 </button>
+              </div>
+
+              {/* Live on-the-fly Bandwidth editor */}
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-300">
+                    Bande passante du lien (modifiable à chaud)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={editBwDraft || selectedLink.bandwidth || ''}
+                      onChange={(e) => setEditBwDraft(e.target.value)}
+                      onFocus={() => {
+                        if (!editBwDraft && selectedLink.bandwidth) setEditBwDraft(selectedLink.bandwidth);
+                      }}
+                      placeholder="ex: 1 Gbps, 500 Mbps..."
+                      className="w-36 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-100 outline-none focus:border-sky-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingBw}
+                      onClick={() =>
+                        handleUpdateLinkBandwidth(
+                          selectedLink.id,
+                          editBwDraft || selectedLink.bandwidth || ''
+                        )
+                      }
+                      className="rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      {savingBw ? '...' : 'Appliquer'}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {['10 Mbps', '100 Mbps', '500 Mbps', '1 Gbps', '10 Gbps', '10 Gbps SFP', '40 Gbps', '100 Gbps'].map(
+                    (preset) => {
+                      const active = (selectedLink.bandwidth || '').toLowerCase() === preset.toLowerCase();
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={savingBw}
+                          onClick={() => handleUpdateLinkBandwidth(selectedLink.id, preset)}
+                          className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                            active
+                              ? 'border-sky-500 bg-sky-600 text-white'
+                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-500/60 hover:text-sky-300'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    }
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">

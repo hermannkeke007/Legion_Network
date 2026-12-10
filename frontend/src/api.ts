@@ -329,6 +329,14 @@ export const api = {
   }) => request('/api/topology/links', { method: 'POST', body: JSON.stringify(data) }),
   deleteTopologyLink: (linkId: number) =>
     request(`/api/topology/links/${linkId}`, { method: 'DELETE' }),
+  updateTopologyLink: (
+    linkId: number,
+    data: { bandwidth?: string; label?: string; source_port?: string; target_port?: string }
+  ) =>
+    request(`/api/topology/links/${linkId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
   createTopologyZone: (data: {
     label: string;
     color: string;
