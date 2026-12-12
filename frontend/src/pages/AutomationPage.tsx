@@ -23,6 +23,7 @@ import type {
   SshCredential,
 } from '../types';
 import { formatLocalTime } from '../components/StatusBadge';
+import { copyTextToClipboard } from '../utils/terminalClipboard';
 
 interface AutomationPageProps {
   hosts: Host[];
@@ -42,6 +43,25 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
     Record<string, { username: string; password: string; enable_password: string; port: number }>
   >({});
   const [savedToast, setSavedToast] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const copyWithFeedback = async (key: string, text: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600);
+    }
+  };
+
+  const handleOutputCopySelection = async (
+    e: React.MouseEvent<HTMLPreElement> | React.KeyboardEvent<HTMLPreElement>,
+    key: string
+  ) => {
+    const sel = window.getSelection()?.toString() || '';
+    if (!sel) return;
+    e.preventDefault();
+    await copyWithFeedback(key, sel);
+  };
   const [groupFilter, setGroupFilter] = useState('ALL');
   const [extraIps, setExtraIps] = useState('');
   const [credentialId, setCredentialId] = useState<number>(0);
@@ -667,6 +687,9 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
                 </div>
                 <textarea
                   required
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   rows={6}
                   value={commands}
                   onChange={(e) => setCommands(e.target.value)}
@@ -679,6 +702,7 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
                   Variables personnalisées (format <code className="font-mono">cle=valeur</code>, séparées par virgule)
                 </label>
                 <input
+                  spellCheck={false}
                   value={templateVarsText}
                   onChange={(e) => setTemplateVarsText(e.target.value)}
                   placeholder="ex: ntp_server=192.168.1.10, vlan_id=100"
@@ -763,7 +787,7 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
                       key={`${r.address}-${i}`}
                       className="overflow-hidden rounded-lg border border-slate-800 bg-slate-950/80"
                     >
-                      <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2">
+                      <div className="select-none flex items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2">
                         <div className="flex items-center gap-2">
                           {r.success ? (
                             <CheckCircle2 className="h-4 w-4 text-emerald-400" />
@@ -783,22 +807,36 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
                           {r.output && (
                             <button
                               type="button"
-                              onClick={() => navigator.clipboard?.writeText(r.output)}
-                              title="Copier la sortie"
-                              className="rounded border border-slate-700 p-1 text-slate-400 hover:text-white"
+                              onClick={() => {
+                                const sel = window.getSelection()?.toString().trim();
+                                copyWithFeedback(`out-${i}`, sel || r.output);
+                              }}
+                              title="Copier le texte sélectionné (ou toute la sortie si rien n'est sélectionné)"
+                              className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-[10px] font-medium text-slate-300 hover:border-sky-500/60 hover:text-white"
                             >
                               <Copy className="h-3 w-3" />
+                              {copiedKey === `out-${i}` ? 'Copié !' : 'Copier'}
                             </button>
                           )}
                         </div>
                       </div>
                       {r.error && (
-                        <div className="bg-rose-500/10 px-3 py-2 font-mono text-[11px] text-rose-300">
+                        <div className="select-text cursor-text bg-rose-500/10 px-3 py-2 font-mono text-[11px] text-rose-300">
                           {r.error}
                         </div>
                       )}
                       {r.output && (
-                        <pre className="max-h-64 overflow-auto bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+                        <pre
+                          tabIndex={0}
+                          onContextMenu={(e) => handleOutputCopySelection(e, `out-${i}`)}
+                          onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+                              handleOutputCopySelection(e, `out-${i}`);
+                            }
+                          }}
+                          title="Sélectionne du texte puis Ctrl+C ou clic droit pour copier"
+                          className="select-text cursor-text max-h-64 overflow-auto bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-200 outline-none focus:ring-1 focus:ring-sky-500/40"
+                        >
                           {r.output}
                         </pre>
                       )}
@@ -1007,7 +1045,7 @@ export const AutomationPage: React.FC<AutomationPageProps> = ({ hosts }) => {
                     <Download className="h-3 w-3" /> Export .txt
                   </button>
                 </div>
-                <pre className="mt-2.5 rounded-lg border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] text-slate-300">
+                <pre className="select-text cursor-text mt-2.5 rounded-lg border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] text-slate-300">
                   {run.commands}
                 </pre>
               </div>

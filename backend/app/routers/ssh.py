@@ -125,7 +125,7 @@ class AutomationExecuteRequest(BaseModel):
     port: int = Field(default=22, ge=1, le=65535)
     use_enable: bool = False
     legacy_cisco: bool = True
-    timeout: float = Field(default=15.0, ge=3.0, le=90.0)
+    timeout: float = Field(default=45.0, ge=5.0, le=120.0)
     variables: dict[str, str] = Field(default_factory=dict)
 
 
@@ -312,8 +312,35 @@ async def list_automation_history(limit: int = 30) -> list[dict]:
     return out
 
 
-def _drain_channel(chan: paramiko.Channel, idle_wait: float = 0.45, max_wait: float = 6.0) -> str:
-    """Read available bytes from an interactive router shell until quiet or timeout."""
+_PROMPT_TAIL_RE = re.compile(r"[^\r\n]*[>#$\]]\s*$")
+
+
+def _looks_like_prompt(text: str, sent_cmd: str = "") -> bool:
+    """Return True if the buffer ends with a router/shell prompt AFTER the echoed command."""
+    if not text:
+        return False
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [ln for ln in cleaned.split("\n") if ln.strip()]
+    if not lines:
+        return False
+    # If the router only echoed the command we just sent, we haven't received the response yet!
+    if sent_cmd:
+        last_clean = lines[-1].strip()
+        if last_clean == sent_cmd.strip() or last_clean.endswith(sent_cmd.strip()):
+            return False
+        if len(lines) == 1 and sent_cmd.strip() in last_clean:
+            return False
+    return bool(_PROMPT_TAIL_RE.match(lines[-1]))
+
+
+def _drain_channel(
+    chan: paramiko.Channel,
+    idle_wait: float = 0.45,
+    max_wait: float = 10.0,
+    sent_cmd: str = "",
+    expect_prompt: bool = False,
+) -> str:
+    """Read bytes from an interactive router shell until the next CLI prompt or timeout."""
     buf: list[str] = []
     deadline = time.time() + max_wait
     last_data = time.time()
@@ -322,12 +349,30 @@ def _drain_channel(chan: paramiko.Channel, idle_wait: float = 0.45, max_wait: fl
             chunk = chan.recv(8192)
             if not chunk:
                 break
-            buf.append(chunk.decode("utf-8", errors="replace"))
+            text_chunk = chunk.decode("utf-8", errors="replace")
+            buf.append(text_chunk)
             last_data = time.time()
+            # Auto-advance pager if device ignored 'terminal length 0'
+            if "--more--" in text_chunk.lower():
+                try:
+                    chan.send(b" ")
+                except Exception:
+                    pass
         else:
-            if buf and (time.time() - last_data) >= idle_wait:
-                break
-            if not buf and (time.time() - last_data) >= min(1.5, max_wait):
+            now = time.time()
+            quiet_for = now - last_data
+            if buf:
+                joined = "".join(buf)
+                if expect_prompt:
+                    if _looks_like_prompt(joined, sent_cmd=sent_cmd) and quiet_for >= min(idle_wait, 0.25):
+                        break
+                    # Slow commands (e.g. 'show running-config' on Cisco/IOS-XE/GNS3) can take 10-25s under load!
+                    # Exits immediately (0.25s) as soon as the CLI prompt reappears.
+                    if quiet_for >= min(25.0, max_wait):
+                        break
+                elif quiet_for >= idle_wait:
+                    break
+            elif quiet_for >= min(6.0, max_wait):
                 break
             time.sleep(0.05)
     return "".join(buf)
@@ -407,23 +452,29 @@ def _run_commands_on_host_sync(
         outputs: list[str] = []
 
         # Read initial MOTD / prompt
-        _drain_channel(chan, idle_wait=0.4, max_wait=2.5)
+        _drain_channel(chan, idle_wait=0.5, max_wait=4.0, expect_prompt=True)
 
         if use_enable:
             chan.send(b"enable\n")
-            en_out = _drain_channel(chan, idle_wait=0.4, max_wait=2.5)
+            en_out = _drain_channel(chan, idle_wait=0.5, max_wait=3.0, sent_cmd="enable")
             if "password" in en_out.lower() and enable_password:
                 chan.send((enable_password + "\n").encode("utf-8"))
-                _drain_channel(chan, idle_wait=0.4, max_wait=2.5)
+                _drain_channel(chan, idle_wait=0.5, max_wait=3.0, expect_prompt=True)
 
         # Disable paging so long outputs (show running-config) don't block on --More--
         chan.send(b"terminal length 0\n")
-        _drain_channel(chan, idle_wait=0.35, max_wait=2.0)
+        _drain_channel(chan, idle_wait=0.45, max_wait=3.5, sent_cmd="terminal length 0", expect_prompt=True)
 
-        per_cmd_timeout = max(3.0, min(timeout, 25.0))
+        per_cmd_timeout = max(15.0, min(timeout, 60.0))
         for cmd in commands:
             chan.send((cmd + "\n").encode("utf-8"))
-            chunk = _drain_channel(chan, idle_wait=0.55, max_wait=per_cmd_timeout)
+            chunk = _drain_channel(
+                chan,
+                idle_wait=0.45,
+                max_wait=per_cmd_timeout,
+                sent_cmd=cmd,
+                expect_prompt=True,
+            )
             outputs.append(f"### {cmd}\n{chunk.strip()}")
 
         chan.close()
