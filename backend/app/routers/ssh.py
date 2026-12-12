@@ -339,9 +339,11 @@ def _drain_channel(
     max_wait: float = 10.0,
     sent_cmd: str = "",
     expect_prompt: bool = False,
+    max_bytes: int = 2 * 1024 * 1024,
 ) -> str:
-    """Read bytes from an interactive router shell until the next CLI prompt or timeout."""
+    """Read bytes from an interactive router shell until the next CLI prompt, timeout, or max_bytes."""
     buf: list[str] = []
+    total_bytes = 0
     deadline = time.time() + max_wait
     last_data = time.time()
     while time.time() < deadline:
@@ -349,9 +351,13 @@ def _drain_channel(
             chunk = chan.recv(8192)
             if not chunk:
                 break
+            total_bytes += len(chunk)
             text_chunk = chunk.decode("utf-8", errors="replace")
             buf.append(text_chunk)
             last_data = time.time()
+            if total_bytes >= max_bytes:
+                buf.append("\n... [Sortie tronquée à 2 Mo par sécurité]")
+                break
             # Auto-advance pager if device ignored 'terminal length 0'
             if "--more--" in text_chunk.lower():
                 try:
@@ -428,8 +434,12 @@ def _run_commands_on_host_sync(
         if device_mode == "linux":
             script = "\n".join(commands)
             _stdin, stdout, stderr = client.exec_command(script, timeout=timeout)
-            out_txt = stdout.read().decode("utf-8", errors="replace")
-            err_txt = stderr.read().decode("utf-8", errors="replace")
+            max_out = 2 * 1024 * 1024
+            out_raw = stdout.read(max_out + 1)
+            out_txt = out_raw[:max_out].decode("utf-8", errors="replace")
+            if len(out_raw) > max_out:
+                out_txt += "\n... [Sortie tronquée à 2 Mo par sécurité]"
+            err_txt = stderr.read(256 * 1024).decode("utf-8", errors="replace")
             exit_code = stdout.channel.recv_exit_status()
             combined = out_txt
             if err_txt.strip():
