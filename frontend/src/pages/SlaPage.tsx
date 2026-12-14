@@ -92,8 +92,11 @@ export const SlaPage: React.FC<{ onSelectService: (id: number) => void }> = ({
     setExporting('csv');
     setExportMsg(null);
     const filename = `legion_network-sla-${periodHours}h.csv`;
+    const token = localStorage.getItem('legion_auth_token') || '';
     try {
-      const resp = await fetch(exportUrl);
+      const resp = await fetch(exportUrl, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       if (!resp.ok) throw new Error(`Erreur HTTP ${resp.status}`);
       const csvText = await resp.text();
 
@@ -143,8 +146,11 @@ export const SlaPage: React.FC<{ onSelectService: (id: number) => void }> = ({
     setExporting('pdf');
     setExportMsg(null);
     const filename = `legion_network-sla-${periodHours}h.pdf`;
+    const token = localStorage.getItem('legion_auth_token') || '';
     try {
-      const resp = await fetch(exportPdfUrl);
+      const resp = await fetch(exportPdfUrl, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       if (!resp.ok) throw new Error(`Erreur HTTP ${resp.status}`);
       const buf = await resp.arrayBuffer();
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Filter, Play, Plus } from 'lucide-react';
+import { CheckCircle2, Filter, Play, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { Host, Service } from '../types';
 import {
@@ -32,6 +32,8 @@ export const ResourcesPage: React.FC<ResourcesPageProps> = ({
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [groupFilter, setGroupFilter] = useState<string>('ALL');
   const [checkingId, setCheckingId] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkBusy, setBulkBusy] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialFilterStatus) setStatusFilter(initialFilterStatus);
@@ -67,6 +69,65 @@ export const ResourcesPage: React.FC<ResourcesPageProps> = ({
       onRefresh();
     } finally {
       setCheckingId(null);
+    }
+  };
+
+  const visibleIds = filtered.map((s) => s.id);
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+
+  const toggleAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const toggleOne = (e: React.MouseEvent, id: number) => {
+    e.stopPropagation();
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleBulkCheck = async () => {
+    if (selectedIds.length === 0) return;
+    setBulkBusy('check');
+    try {
+      await Promise.all(selectedIds.map((id) => api.forceServiceCheck(id).catch(() => {})));
+      onRefresh();
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleBulkAck = async () => {
+    if (selectedIds.length === 0) return;
+    setBulkBusy('ack');
+    try {
+      await Promise.all(
+        selectedIds.map((id) =>
+          api.acknowledgeService(id, 'admin', 'Acquittement groupé').catch(() => {})
+        )
+      );
+      setSelectedIds([]);
+      onRefresh();
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    if (!confirm(`Supprimer définitivement ${selectedIds.length} service(s) sélectionné(s) ?`)) return;
+    setBulkBusy('delete');
+    try {
+      await Promise.all(selectedIds.map((id) => api.deleteService(id).catch(() => {})));
+      setSelectedIds([]);
+      onRefresh();
+    } finally {
+      setBulkBusy(null);
     }
   };
 
@@ -132,12 +193,66 @@ export const ResourcesPage: React.FC<ResourcesPageProps> = ({
         </button>
       </div>
 
+      {/* Bulk Action Bar (appears when 1+ services are checked) */}
+      {selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2 font-semibold text-sky-200">
+            <span>{selectedIds.length} service(s) sélectionné(s)</span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900/70 px-2 py-0.5 text-[11px] font-normal text-slate-300 hover:text-white"
+            >
+              <X className="h-3 w-3" /> Effacer
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={bulkBusy !== null}
+              onClick={handleBulkCheck}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-slate-900 px-3 py-1.5 font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
+            >
+              <Play className={`h-3.5 w-3.5 ${bulkBusy === 'check' ? 'animate-spin' : ''}`} />
+              {bulkBusy === 'check' ? 'Contrôle...' : 'Forcer Check'}
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy !== null}
+              onClick={handleBulkAck}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-slate-900 px-3 py-1.5 font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {bulkBusy === 'ack' ? 'Acquittement...' : 'Acquitter (ACK)'}
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy !== null}
+              onClick={handleBulkDelete}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {bulkBusy === 'delete' ? 'Suppression...' : `Supprimer (${selectedIds.length})`}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Resource Table */}
       <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/80 text-[11px] uppercase tracking-wider text-slate-400">
+                <th className="w-9 px-3 py-3">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleAllVisible}
+                    title="Tout sélectionner / désélectionner"
+                    className="h-3.5 w-3.5 cursor-pointer accent-sky-500"
+                  />
+                </th>
                 <th className="px-4 py-3">Statut</th>
                 <th className="px-4 py-3">Ressource (Hôte / Service)</th>
                 <th className="px-3 py-3">Type</th>
@@ -149,12 +264,27 @@ export const ResourcesPage: React.FC<ResourcesPageProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
-              {filtered.map((svc) => (
+              {filtered.map((svc) => {
+                const isChecked = selectedIds.includes(svc.id);
+                return (
                 <tr
                   key={svc.id}
                   onClick={() => onSelectService(svc.id)}
-                  className="cursor-pointer transition hover:bg-slate-800/50"
+                  className={`cursor-pointer transition ${
+                    isChecked ? 'bg-sky-500/10 hover:bg-sky-500/15' : 'hover:bg-slate-800/50'
+                  }`}
                 >
+                  <td
+                    className="w-9 px-3 py-3"
+                    onClick={(e) => toggleOne(e, svc.id)}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => {}}
+                      className="h-3.5 w-3.5 cursor-pointer accent-sky-500"
+                    />
+                  </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     <StatusBadge status={svc.status} compact />
                   </td>
@@ -203,10 +333,11 @@ export const ResourcesPage: React.FC<ResourcesPageProps> = ({
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-slate-500">
+                  <td colSpan={9} className="py-10 text-center text-slate-500">
                     Aucune ressource ne correspond aux filtres actifs.
                   </td>
                 </tr>
